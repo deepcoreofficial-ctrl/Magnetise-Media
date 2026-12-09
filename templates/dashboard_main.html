@@ -1465,8 +1465,11 @@ function fillAccount(d){
     document.getElementById('profileName').textContent=d.full_name||'—';
     document.getElementById('profileEmail').textContent=d.email||'—';
     const _rb=document.getElementById('accReportBtn'); if(_rb) _rb.style.display=d.report_available?'inline-block':'none';
-    document.getElementById('accTotalViews').textContent=Number(d.current_views||0).toLocaleString();
-    document.getElementById('accTotalSpent').textContent=d.budget_total?'$'+Number(d.budget_total).toLocaleString():'—';
+    // Totals come from VISIBLE campaigns only (hidden/test campaigns are excluded server-side)
+    const _lv=(d.lifetime_views!==undefined)?d.lifetime_views:d.current_views;
+    const _ls=(d.lifetime_spent!==undefined)?d.lifetime_spent:d.budget_total;
+    document.getElementById('accTotalViews').textContent=Number(_lv||0).toLocaleString();
+    document.getElementById('accTotalSpent').textContent=_ls?'$'+Number(_ls).toLocaleString():'—';
     const cl=document.getElementById('campaignsList');
     const campaigns = d.all_campaigns || (d.campaign_id ? [d] : []);
     if(campaigns.length===0){cl.innerHTML='<div style="color:#555;font-size:13px;">No campaigns yet.</div>';return;}

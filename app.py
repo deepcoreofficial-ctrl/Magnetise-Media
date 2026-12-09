@@ -331,6 +331,11 @@ def create_tables():
                 "ALTER TABLE admins MODIFY password_hash VARCHAR(255) NULL",
                 # Normalize any legacy status value left over from the old schema
                 "UPDATE users SET account_status='ACTIVE' WHERE account_status='ACTIVE_CAMPAIGN'",
+                # Test campaigns: hidden from the client's Account page / totals (clips + accounts stay)
+                "ALTER TABLE campaigns ADD COLUMN hidden_from_client TINYINT DEFAULT 0",
+                # The social account (@handle) that posted each clip, sent by the Discord bot
+                "ALTER TABLE top_clips ADD COLUMN account_username VARCHAR(255)",
+                "ALTER TABLE clips ADD COLUMN account_username VARCHAR(255)",
             ):
                 try:
                     cur.execute(_alter)
@@ -2134,6 +2139,159 @@ def bot_auth():
     return request.headers.get("X-Bot-Secret") == BOT_SECRET and BOT_SECRET != ""
 
 
+_PLATFORM_CANON = {
+    'tt': 'TikTok', 'tiktok': 'TikTok',
+    'ig': 'Instagram', 'instagram': 'Instagram', 'reels': 'Instagram', 'instagram reels': 'Instagram',
+    'yt': 'YouTube', 'youtube': 'YouTube', 'shorts': 'YouTube', 'youtube shorts': 'YouTube',
+}
+
+def upsert_client_account(cur, campaign_id, clipper_name, platform, account_username):
+    """Add (platform, @account) to the campaign client's Accounts page with the Discord
+    username as 'Clipper'. Skips if that account is already listed. Returns True if added."""
+    uname = (account_username or '').strip().lstrip('@')
+    dname = (clipper_name or '').strip().lstrip('@')
+    canon = _PLATFORM_CANON.get((platform or '').strip().lower())
+    if not uname or not dname or not canon:
+        return False
+    cur.execute("SELECT client_email FROM campaigns WHERE campaign_id=%s", (campaign_id,))
+    c = cur.fetchone()
+    email = (c or {}).get('client_email')
+    if not email:
+        return False
+    cur.execute("""SELECT id FROM client_accounts
+                   WHERE client_email=%s AND platform=%s AND LOWER(account_username)=LOWER(%s) LIMIT 1""",
+                (email, canon, uname))
+    if cur.fetchone():
+        return False
+    cur.execute("""INSERT INTO client_accounts (client_email, platform, account_username, discord_username)
+                   VALUES (%s,%s,%s,%s)""", (email, canon, uname, dname))
+    return True
+
+
+def _set_campaign_hidden(cur, campaign_id, hidden):
+    """Hide/unhide a (test) campaign from the CLIENT's dashboard. Clips + accounts are untouched.
+    When hiding the client's current campaign, point the client at their latest visible one
+    (or none) so the dashboard doesn't keep showing the test campaign."""
+    cur.execute("SELECT client_email FROM campaigns WHERE campaign_id=%s", (campaign_id,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    cur.execute("UPDATE campaigns SET hidden_from_client=%s WHERE campaign_id=%s", (1 if hidden else 0, campaign_id))
+    email = row.get('client_email')
+    if hidden and email:
+        cur.execute("""SELECT campaign_id, status FROM campaigns
+                       WHERE client_email=%s AND campaign_id<>%s AND COALESCE(hidden_from_client,0)=0
+                       ORDER BY created_at DESC LIMIT 1""", (email, campaign_id))
+        nxt = cur.fetchone()
+        if nxt:
+            st = 'ACTIVE' if (nxt.get('status') or '').upper() == 'ACTIVE' else 'COMPLETED'
+            cur.execute("UPDATE users SET campaign_id=%s, account_status=%s WHERE email=%s AND campaign_id=%s",
+                        (nxt['campaign_id'], st, email, campaign_id))
+        else:
+            cur.execute("UPDATE users SET campaign_id=NULL, account_status='ACTIVE' WHERE email=%s AND campaign_id=%s",
+                        (email, campaign_id))
+    return email
+
+
+@app.route('/api/admin/campaign-visibility', methods=['POST'])
+def admin_campaign_visibility():
+    if not is_super():
+        return jsonify({'success': False}), 403
+    data = request.get_json(silent=True) or {}
+    cid = (data.get('campaign_id') or '').strip()
+    hidden = bool(data.get('hidden', True))
+    if not cid:
+        return jsonify({'success': False, 'message': 'campaign_id required'}), 400
+    cur = mysql.connection.cursor()
+    try:
+        email = _set_campaign_hidden(cur, cid, hidden)
+        if email is None:
+            cur.close()
+            return jsonify({'success': False, 'message': 'Campaign not found'}), 404
+        mysql.connection.commit()
+        cur.close()
+        return jsonify({'success': True, 'campaign_id': cid, 'hidden': hidden})
+    except Exception as e:
+        try: mysql.connection.rollback()
+        except Exception: pass
+        cur.close()
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@app.route('/api/bot/campaign-visibility', methods=['POST'])
+def bot_campaign_visibility():
+    """Discord /hide-test-campaign. Body: campaign_id (CX-...) OR campaign_slug, hidden (bool)."""
+    if not bot_auth():
+        return jsonify({'success': False, 'message': 'Unauthorized'}), 401
+    data = request.get_json(silent=True) or {}
+    cid = (data.get('campaign_id') or '').strip()
+    slug = (data.get('campaign_slug') or '').strip()
+    hidden = bool(data.get('hidden', True))
+    cur = mysql.connection.cursor()
+    try:
+        if not cid and slug:
+            cur.execute("SELECT website_campaign_id FROM discord_campaigns WHERE slug=%s", (slug,))
+            m = cur.fetchone()
+            cid = ((m or {}).get('website_campaign_id') or '').strip()
+        if not cid:
+            cur.close()
+            return jsonify({'success': False, 'message': 'Campaign not found / not linked to a website campaign'}), 404
+        email = _set_campaign_hidden(cur, cid, hidden)
+        if email is None:
+            cur.close()
+            return jsonify({'success': False, 'message': 'Website campaign not found'}), 404
+        cur.execute("SELECT campaign_name FROM campaigns WHERE campaign_id=%s", (cid,))
+        nm = (cur.fetchone() or {}).get('campaign_name')
+        mysql.connection.commit()
+        cur.close()
+        return jsonify({'success': True, 'campaign_id': cid, 'campaign_name': nm, 'hidden': hidden})
+    except Exception as e:
+        try: mysql.connection.rollback()
+        except Exception: pass
+        try: cur.close()
+        except Exception: pass
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@app.route('/api/bot/sync-accounts', methods=['POST'])
+def bot_sync_accounts():
+    """Backfill: items = [{url, clipper_name, platform, account_username}] for one Discord campaign.
+    Stamps account_username on the matching clips and adds any missing accounts."""
+    if not bot_auth():
+        return jsonify({'success': False, 'message': 'Unauthorized'}), 401
+    data = request.get_json(silent=True) or {}
+    slug = (data.get('campaign_slug') or '').strip()
+    items = data.get('items') or []
+    cur = mysql.connection.cursor()
+    try:
+        cur.execute("SELECT website_campaign_id FROM discord_campaigns WHERE slug=%s AND sync_status='approved'", (slug,))
+        m = cur.fetchone()
+        cid = (m or {}).get('website_campaign_id')
+        if not cid:
+            cur.close()
+            return jsonify({'success': False, 'message': 'Campaign not synced to a website campaign yet'}), 409
+        added = stamped = 0
+        for it in items:
+            url = (it.get('url') or '').strip()
+            acct = (it.get('account_username') or '').strip().lstrip('@')
+            if not url or not acct:
+                continue
+            cur.execute("UPDATE top_clips SET account_username=%s WHERE campaign_id=%s AND url=%s", (acct, cid, url))
+            stamped += cur.rowcount
+            cur.execute("UPDATE clips SET account_username=%s WHERE campaign_id=%s AND url=%s", (acct, cid, url))
+            if upsert_client_account(cur, cid, it.get('clipper_name'), it.get('platform'), acct):
+                added += 1
+        mysql.connection.commit()
+        cur.close()
+        return jsonify({'success': True, 'accounts_added': added, 'clips_stamped': stamped})
+    except Exception as e:
+        try: mysql.connection.rollback()
+        except Exception: pass
+        try: cur.close()
+        except Exception: pass
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
 @app.route('/api/bot/submit-clip', methods=['POST'])
 def bot_submit_clip():
     """Discord bot calls this when clipper runs !submit command."""
@@ -2150,6 +2308,7 @@ def bot_submit_clip():
     status       = (data.get('status') or 'pending').strip().lower()   # bot may submit pre-approved
     if status not in ('pending', 'approved', 'rejected'):
         status = 'pending'
+    account_username = (data.get('account_username') or '').strip().lstrip('@')[:255] or None
 
     if not (campaign_id or campaign_slug) or not clipper_name or not platform:
         return jsonify({'success': False, 'message': 'campaign (id or slug), clipper_name, platform required'}), 400
@@ -2180,13 +2339,19 @@ def bot_submit_clip():
 
         # Insert clip into both tables with its moderation status
         cur.execute("""
-            INSERT INTO top_clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status)
-            VALUES (%s,%s,%s,%s,%s,%s,%s)
-        """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status))
+            INSERT INTO top_clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status, account_username)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status, account_username))
         cur.execute("""
-            INSERT INTO clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status)
-            VALUES (%s,%s,%s,%s,%s,%s,%s)
-        """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status))
+            INSERT INTO clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status, account_username)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status, account_username))
+
+        # Auto-add the posting account to the client's Accounts page (best-effort, never blocks the clip)
+        try:
+            upsert_client_account(cur, campaign_id, clipper_name, platform, account_username)
+        except Exception as _ae:
+            app.logger.warning("auto-add account failed: %s", _ae)
 
         # Only APPROVED clips count toward the campaign total / graph (pending submits don't move it)
         total_views = resync_campaign_views(cur, campaign_id)
@@ -2510,9 +2675,13 @@ def dashboard_data():
     cur.execute("""
         SELECT campaign_id, campaign_name, budget_total, target_views,
                current_views, status, start_date, expected_end_date, cpm_rate
-        FROM campaigns WHERE client_email=%s ORDER BY created_at DESC
+        FROM campaigns WHERE client_email=%s AND COALESCE(hidden_from_client,0)=0
+        ORDER BY created_at DESC
     """, (email,))
     all_campaigns = cur.fetchall()
+    # Lifetime totals count ONLY visible campaigns (test campaigns are excluded)
+    row_lifetime_views = sum(int(c.get('current_views') or 0) for c in all_campaigns)
+    row_lifetime_spent = sum(float(c.get('budget_total') or 0) for c in all_campaigns)
     for c in all_campaigns:
         if c.get('start_date'): c['start_date'] = str(c['start_date'])
         if c.get('expected_end_date'): c['expected_end_date'] = str(c['expected_end_date'])
@@ -2526,6 +2695,8 @@ def dashboard_data():
         return jsonify({'success': False, 'message': 'User not found'}), 404
 
     row['all_campaigns'] = all_campaigns
+    row['lifetime_views'] = row_lifetime_views
+    row['lifetime_spent'] = row_lifetime_spent
     row['report_available'] = report_avail
 
     if row.get('start_date'):
@@ -2723,6 +2894,7 @@ def dashboard_account_clips(account_id):
     aliases = platform_aliases.get(platform_key, [platform_key])
     placeholders = ','.join(['%s'] * len(aliases))
     discord_name = (account.get('discord_username') or '').strip().lstrip('@').lower()
+    acct_name = (account.get('account_username') or '').strip().lstrip('@').lower()
 
     cur.execute(f"""
         SELECT tc.id, tc.campaign_id, c.campaign_name, tc.clipper_name,
@@ -2731,10 +2903,15 @@ def dashboard_account_clips(account_id):
         FROM top_clips tc
         INNER JOIN campaigns c ON c.campaign_id=tc.campaign_id
         WHERE LOWER(c.client_email)=LOWER(%s)
-          AND LOWER(REPLACE(TRIM(tc.clipper_name), '@', ''))=%s
           AND LOWER(TRIM(tc.platform)) IN ({placeholders})
+          AND (
+                (COALESCE(tc.account_username,'') <> ''
+                    AND LOWER(REPLACE(TRIM(tc.account_username), '@', ''))=%s)
+             OR (COALESCE(tc.account_username,'') = ''
+                    AND LOWER(REPLACE(TRIM(tc.clipper_name), '@', ''))=%s)
+          )
         ORDER BY tc.added_at DESC
-    """, tuple([email, discord_name] + aliases))
+    """, tuple([email] + aliases + [acct_name, discord_name]))
     clips = cur.fetchall()
     for clip in clips:
         if clip.get('added_at'):
@@ -3898,4 +4075,4 @@ def add_security_headers(response):
 
 if __name__ == '__main__':
     print("Magnetise Media — Starting on http://localhost:5000")
-    app.run(debug=False)
+    app.run(debug=False)
