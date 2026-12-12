@@ -80,7 +80,12 @@ mysql = MySQL(app)
 # All OTPs stored in otp_store table with expiry
 # ==========================================
 
+_SCHEMA_READY = False
+_SCHEMA_LAST_TRY = 0.0
+
+
 def create_tables():
+    global _SCHEMA_READY
     with app.app_context():
         try:
             cur = mysql.connection.cursor()
@@ -357,6 +362,7 @@ def create_tables():
             mysql.connection.commit()
             cur.close()
             print("All tables created successfully.")
+            _SCHEMA_READY = True
         except Exception as e:
             print(f"Table init error: {e}")
 
@@ -367,6 +373,24 @@ try:
     create_tables()
 except Exception as _e:
     print(f"create_tables at startup failed: {_e}")
+
+
+@app.before_request
+def _retry_schema_init():
+    """If MySQL was unreachable while the app booted (Render cold start), the tables/columns were never
+    created. Retry on incoming requests (at most every 20s) until it succeeds once."""
+    global _SCHEMA_LAST_TRY
+    if _SCHEMA_READY:
+        return
+    import time as _time
+    now = _time.time()
+    if now - _SCHEMA_LAST_TRY < 20:
+        return
+    _SCHEMA_LAST_TRY = now
+    try:
+        create_tables()
+    except Exception as _e:
+        print(f"schema retry failed: {_e}")
 
 
 # ==========================================
