@@ -489,7 +489,7 @@
                 </div>
                 <div style="display:flex;gap:12px;flex-wrap:wrap;">
                     <button class="btn-primary" onclick="openModal('pwModal')">Change Password</button>
-                    <a id="accReportBtn" class="btn-primary" href="/api/dashboard/report" target="_blank" style="display:none;text-decoration:none;">Download Report</a>
+                    <a id="accReportBtn" class="btn-primary" href="/api/dashboard/report" target="_blank" style="display:none !important;text-decoration:none;">Download Report</a>
                 </div>
             </div>
             <div class="glass">
@@ -1464,7 +1464,7 @@ function fillAccount(d){
     applyAvatars(d);
     document.getElementById('profileName').textContent=d.full_name||'—';
     document.getElementById('profileEmail').textContent=d.email||'—';
-    const _rb=document.getElementById('accReportBtn'); if(_rb) _rb.style.display=d.report_available?'inline-block':'none';
+    
     // Totals come from VISIBLE campaigns only (hidden/test campaigns are excluded server-side)
     const _lv=(d.lifetime_views!==undefined)?d.lifetime_views:d.current_views;
     const _ls=(d.lifetime_spent!==undefined)?d.lifetime_spent:d.budget_total;
@@ -1487,7 +1487,10 @@ function fillAccount(d){
                     <div class="campaign-item-id">${esc(camp.campaign_id)} ${isCurrent?'<span style="font-size:10px;font-weight:700;color:#00cc6a;background:rgba(0,204,106,0.1);border:1px solid rgba(0,204,106,0.2);border-radius:20px;padding:2px 8px;margin-left:6px;">Current</span>':''}</div>
                     <div class="campaign-item-dates">${esc(camp.campaign_name||'')} · ${esc(camp.start_date||'')} → ${esc(camp.expected_end_date||'---')}</div>
                 </div>
-                <span class="campaign-item-status ${scls}">${campCs.charAt(0)+campCs.slice(1).toLowerCase()}</span>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    ${camp.report_available?`<a class="btn-primary" href="/api/dashboard/report?campaign_id=${encodeURIComponent(camp.campaign_id)}" target="_blank" style="text-decoration:none;padding:6px 14px;font-size:12px;">Download Report</a>`:''}
+                    <span class="campaign-item-status ${scls}">${campCs.charAt(0)+campCs.slice(1).toLowerCase()}</span>
+                </div>
             </div>
             <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;width:100%;">
                 <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07);border-radius:10px;padding:12px;">

@@ -2706,13 +2706,20 @@ def dashboard_data():
     # Lifetime totals count ONLY visible campaigns (test campaigns are excluded)
     row_lifetime_views = sum(int(c.get('current_views') or 0) for c in all_campaigns)
     row_lifetime_spent = sum(float(c.get('budget_total') or 0) for c in all_campaigns)
+    try:
+        cur.execute("SELECT campaign_id FROM reports WHERE campaign_id IN (SELECT campaign_id FROM campaigns WHERE client_email=%s)", (email,))
+        _have_rep = {r['campaign_id'] for r in cur.fetchall()}
+    except Exception:
+        _have_rep = set()
     for c in all_campaigns:
+        c['report_available'] = (c['campaign_id'] in _have_rep) or ((c.get('status') or '').upper() == 'COMPLETED')
         if c.get('start_date'): c['start_date'] = str(c['start_date'])
         if c.get('expected_end_date'): c['expected_end_date'] = str(c['expected_end_date'])
     report_avail = False
     if row and row.get('campaign_id'):
         cur.execute("SELECT campaign_id FROM reports WHERE campaign_id=%s", (row['campaign_id'],))
         report_avail = bool(cur.fetchone())
+    report_avail = report_avail or any(c.get('report_available') for c in all_campaigns)
     cur.close()
 
     if not row:
@@ -3157,25 +3164,39 @@ def dashboard_report():
     from reportlab.lib.units import mm
 
     email = session['user_email']
+    want = (request.args.get('campaign_id') or '').strip()
     cur = mysql.connection.cursor()
-    cur.execute("""
-        SELECT u.full_name, u.email,
-               c.campaign_id, c.campaign_name, c.budget_total,
-               c.target_views, c.current_views, c.status,
-               c.start_date, c.expected_end_date, c.cpm_rate
-        FROM users u
-        LEFT JOIN campaigns c ON u.campaign_id = c.campaign_id
-        WHERE u.email = %s
-    """, (email,))
+    if want:
+        cur.execute("""
+            SELECT u.full_name, u.email,
+                   c.campaign_id, c.campaign_name, c.budget_total,
+                   c.target_views, c.current_views, c.status,
+                   c.start_date, c.expected_end_date, c.cpm_rate
+            FROM users u
+            JOIN campaigns c ON c.client_email = u.email AND c.campaign_id = %s
+            WHERE u.email = %s AND COALESCE(c.hidden_from_client,0)=0
+        """, (want, email))
+    else:
+        cur.execute("""
+            SELECT u.full_name, u.email,
+                   c.campaign_id, c.campaign_name, c.budget_total,
+                   c.target_views, c.current_views, c.status,
+                   c.start_date, c.expected_end_date, c.cpm_rate
+            FROM users u
+            LEFT JOIN campaigns c ON u.campaign_id = c.campaign_id
+            WHERE u.email = %s
+        """, (email,))
     d = cur.fetchone()
 
     if not d or not d['campaign_id']:
         cur.close()
         return jsonify({'error': 'No campaign found'}), 404
 
-    # Report is only available once an admin has set it up (auto or uploaded)
+    # Uploaded/admin-set report wins; otherwise a COMPLETED campaign gets an auto report
     cur.execute("SELECT mode, pdf_data FROM reports WHERE campaign_id=%s", (d['campaign_id'],))
     rep = cur.fetchone()
+    if not rep and (d.get('status') or '').upper() == 'COMPLETED':
+        rep = {'mode': 'auto', 'pdf_data': None}
     if not rep:
         cur.close()
         return jsonify({'error': 'Report not ready yet'}), 404
@@ -3657,8 +3678,9 @@ def notifications_list():
                        FROM notifications WHERE recipient_email=%s AND audience=%s
                        ORDER BY id DESC LIMIT 40""", (who, aud))
         rows = cur.fetchall()
-        cur.execute("SELECT COUNT(*) AS c FROM notifications WHERE recipient_email=%s AND audience=%s AND is_read=0",
-                    (who, aud))
+        seen = int(session.get('nf_seen_' + aud) or 0) if _nf_read_only_preview(aud) else 0
+        cur.execute("SELECT COUNT(*) AS c FROM notifications WHERE recipient_email=%s AND audience=%s AND is_read=0 AND id>%s",
+                    (who, aud, seen))
         unread = int((cur.fetchone() or {}).get('c') or 0)
         cur.close()
     except Exception as e:
@@ -3701,6 +3723,14 @@ def notifications_mark_all_read():
     if not who:
         return jsonify({'success': False}), 401
     if _nf_read_only_preview(aud):
+        # preview: don't touch the real user's data, just hide the badge for this session
+        try:
+            cur = mysql.connection.cursor()
+            cur.execute("SELECT COALESCE(MAX(id),0) AS m FROM notifications WHERE recipient_email=%s AND audience=%s", (who, aud))
+            session['nf_seen_' + aud] = int((cur.fetchone() or {}).get('m') or 0)
+            cur.close()
+        except Exception:
+            pass
         return jsonify({'success': True})
     try:
         cur = mysql.connection.cursor()
