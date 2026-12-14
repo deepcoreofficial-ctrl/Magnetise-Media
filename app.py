@@ -2167,6 +2167,7 @@ _PLATFORM_CANON = {
     'tt': 'TikTok', 'tiktok': 'TikTok',
     'ig': 'Instagram', 'instagram': 'Instagram', 'reels': 'Instagram', 'instagram reels': 'Instagram',
     'yt': 'YouTube', 'youtube': 'YouTube', 'shorts': 'YouTube', 'youtube shorts': 'YouTube',
+    'x': 'X', 'twitter': 'X', 'x (twitter)': 'X', 'x / twitter': 'X',
 }
 
 def upsert_client_account(cur, campaign_id, clipper_name, platform, account_username):

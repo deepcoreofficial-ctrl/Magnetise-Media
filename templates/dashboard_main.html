@@ -262,6 +262,7 @@
         .clip-platform{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:10px;padding:3px 10px;border-radius:20px;}
         .clip-platform.instagram{background:rgba(225,48,108,0.1);color:#e1306c;border:1px solid rgba(225,48,108,0.2);}
         .clip-platform.tiktok{background:rgba(255,255,255,0.06);color:#ccc;border:1px solid rgba(255,255,255,0.12);}
+        .clip-platform.x{background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.25);}
         .clip-platform.youtube{background:rgba(255,0,0,0.08);color:#ff4444;border:1px solid rgba(255,0,0,0.18);}
         .clip-views{font-size:22px;font-weight:800;color:#ffffff;margin-bottom:4px;}
         .clip-views-label{font-size:11px;color:#555;margin-bottom:12px;}
@@ -596,7 +597,7 @@ function statusPillHTML(s){
     return`<span class="status-pill status-active"><span class="status-dot"></span>Campaign Active</span>`;
 }
 
-function platformClass(p){const pl=(p||'').toLowerCase();if(pl.includes('instagram'))return'instagram';if(pl.includes('tiktok'))return'tiktok';return'youtube';}
+function platformClass(p){const pl=(p||'').toLowerCase();if(pl.includes('instagram'))return'instagram';if(pl.includes('tiktok'))return'tiktok';if(pl==='x'||pl.includes('twitter'))return'x';return'youtube';}
 
 function toggleSidebar(){
     const sb=document.getElementById('sidebar'),mw=document.getElementById('mainWrap'),tb=document.getElementById('toggleBtn');
@@ -881,7 +882,7 @@ async function loadPlatformBreakdown(){
         const data=await res.json();
         if(!data.success||!data.breakdown||data.breakdown.length===0) return;
         document.getElementById('platformSection').style.display='';
-        const COLORS={'tiktok':'#69C9D0','tt':'#69C9D0','youtube':'#FF4444','yt':'#FF4444','reels':'#E1306C','instagram':'#E1306C','ig':'#E1306C','shorts':'#FF6B35'};
+        const COLORS={'tiktok':'#69C9D0','tt':'#69C9D0','youtube':'#FF4444','yt':'#FF4444','reels':'#E1306C','instagram':'#E1306C','ig':'#E1306C','shorts':'#FF6B35','x':'#E7E9EA','twitter':'#E7E9EA'};
         const FALLBACK=['#22c55e','#f59e0b','#8b5cf6','#38bdf8','#f472b6'];
         const labels=data.breakdown.map(r=>r.platform||'Other');
         const values=data.breakdown.map(r=>Number(r.total_views)||0);
