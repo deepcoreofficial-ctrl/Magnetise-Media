@@ -4125,6 +4125,15 @@ def add_security_headers(response):
 
 
 # ==========================================
+# OAUTH ACCOUNT CONNECTIONS (X first)  -> social_oauth.py
+# ==========================================
+try:
+    import social_oauth
+    social_oauth.register(app, mysql, limiter, BOT_SECRET, PUBLIC_URL)
+except Exception as _e:
+    print(f"social_oauth not loaded: {_e}")
+
+# ==========================================
 # RUN
 # ==========================================
 
