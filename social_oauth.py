@@ -229,6 +229,19 @@ def register(app, mysql, limiter, bot_secret, public_url):
             return None, None, "notfound"
         return str(t.get("author_id")), _metrics(t), None
 
+    def _fx_tweet(post_id):
+        """Free public fallback (api.fxtwitter.com): (author_id, (views, likes, comments, shares)) or (None, None).
+        Used only when X's own API can't be used (no credits / plan issue); ownership is still matched on the numeric author id."""
+        st, js = _http("GET", f"https://api.fxtwitter.com/status/{post_id}")
+        t = (js or {}).get("tweet") if isinstance(js, dict) else None
+        if st != 200 or not t:
+            return None, None
+        a = t.get("author") or {}
+        if not a.get("id"):
+            return None, None
+        return str(a["id"]), (int(t.get("views") or 0), int(t.get("likes") or 0),
+                              int(t.get("replies") or 0), int(t.get("retweets") or 0))
+
     def _save_post(account_id, post_id, stats):
         cur = mysql.connection.cursor()
         cur.execute("""INSERT INTO oauth_posts (platform, account_id, post_id, views, likes, comments, shares)
@@ -387,6 +400,15 @@ def register(app, mysql, limiter, bot_secret, public_url):
                 return jsonify({"success": True, "state": "OWNED", "account_id": author,
                                 "username": a["username"], "stats": list(stats)})
             # tweet exists but belongs to someone else
+            return jsonify({"success": True, "state": "NOT_OWNER"})
+        # X's own API couldn't answer (credits / plan / token): fall back to the free public mirror
+        fx_author, fx_stats = _fx_tweet(post_id)
+        if fx_author:
+            for a in active:
+                if a["account_id"] == fx_author:
+                    _save_post(a["account_id"], post_id, fx_stats)
+                    return jsonify({"success": True, "state": "OWNED", "account_id": fx_author,
+                                    "username": a["username"], "stats": list(fx_stats), "source": "fallback"})
             return jsonify({"success": True, "state": "NOT_OWNER"})
         return jsonify({"success": True, "state": "UNAVAILABLE",
                         "reason": "token" if saw_token_issue else "notfound"})
