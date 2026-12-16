@@ -178,9 +178,11 @@ def register(app, mysql, limiter, bot_secret, public_url):
         st, js = _http("POST", X_TOKEN_URL, data={"grant_type": "refresh_token", "refresh_token": rt,
                                                   "client_id": X_ID}, basic=(X_ID, X_SECRET))
         if st != 200 or not js.get("access_token"):
-            msg = (js.get("error_description") or js.get("error") or f"HTTP {st}")
-            # invalid_request / invalid_grant = the user revoked access or the refresh token was used up
-            _mark(acc["id"], "REVOKED" if st in (400, 401) else "ERROR", msg)
+            msg = f"refresh HTTP {st}: " + str(js.get("error_description") or js.get("error") or js.get("detail") or js)[:180]
+            print(f"[social_oauth] token refresh failed for account {acc['id']}: {msg}")
+            # only a definite invalid_grant means the user revoked / the refresh token is dead; anything else is retried
+            dead = (js.get("error") == "invalid_grant")
+            _mark(acc["id"], "REVOKED" if dead else "ERROR", msg)
             return None
         at = js["access_token"]
         new_rt = js.get("refresh_token") or rt
@@ -213,13 +215,17 @@ def register(app, mysql, limiter, bot_secret, public_url):
             return None, None, "token"
         st, js = _http("GET", f"{X_API}/tweets/{post_id}?" + urllib.parse.urlencode(
             {"tweet.fields": "author_id,public_metrics"}), headers={"Authorization": f"Bearer {at}"})
-        if st == 401:
-            _mark(acc["id"], "REVOKED", "X rejected the token")
-            return None, None, "token"
         if st == 429:
+            _mark(acc["id"], "ACTIVE", "X rate limit (429)")
             return None, None, "rate"
         t = js.get("data") if isinstance(js, dict) else None
         if st != 200 or not t:
+            detail = str((js or {}).get("detail") or (js or {}).get("title") or (js or {}).get("error") or "")[:160]
+            print(f"[social_oauth] tweet {post_id} lookup HTTP {st}: {detail}")
+            if st in (401, 402, 403):
+                # token / plan / credits problem - not the user's fault; keep the account usable and show the reason to admins
+                _mark(acc["id"], "ERROR", f"tweet lookup HTTP {st}: {detail}")
+                return None, None, "api"
             return None, None, "notfound"
         return str(t.get("author_id")), _metrics(t), None
 
@@ -371,7 +377,7 @@ def register(app, mysql, limiter, bot_secret, public_url):
         saw_token_issue = False
         for a in order:
             author, stats, err = _fetch_tweet(a, post_id)
-            if err in ("token", "rate"):
+            if err in ("token", "rate", "api"):
                 saw_token_issue = True
                 continue
             if err == "notfound":
