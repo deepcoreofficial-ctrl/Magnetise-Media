@@ -232,9 +232,11 @@ def register(app, mysql, limiter, bot_secret, public_url):
     def _fx_tweet(post_id):
         """Free public fallback (api.fxtwitter.com): (author_id, (views, likes, comments, shares)) or (None, None).
         Used only when X's own API can't be used (no credits / plan issue); ownership is still matched on the numeric author id."""
-        st, js = _http("GET", f"https://api.fxtwitter.com/status/{post_id}")
+        st, js = _http("GET", f"https://api.fxtwitter.com/status/{post_id}", headers={"User-Agent": "Mozilla/5.0 (compatible; MagnetiseMedia/1.0)"})
         t = (js or {}).get("tweet") if isinstance(js, dict) else None
         if st != 200 or not t:
+            print(f"[social_oauth] fxtwitter fallback for {post_id}: HTTP {st} {str((js or {}).get('message') or js)[:120]}")
+            _fx_tweet.last = f"fx HTTP {st}"
             return None, None
         a = t.get("author") or {}
         if not a.get("id"):
@@ -410,8 +412,11 @@ def register(app, mysql, limiter, bot_secret, public_url):
                     return jsonify({"success": True, "state": "OWNED", "account_id": fx_author,
                                     "username": a["username"], "stats": list(fx_stats), "source": "fallback"})
             return jsonify({"success": True, "state": "NOT_OWNER"})
+        why = "; ".join(filter(None, [f"{a['username']}: {a['status']} {a['last_error'] or ''}".strip() for a in active]
+                                      + [getattr(_fx_tweet, "last", "")]))[:300]
+        print(f"[social_oauth] ownership UNAVAILABLE for post {post_id}: {why}")
         return jsonify({"success": True, "state": "UNAVAILABLE",
-                        "reason": "token" if saw_token_issue else "notfound"})
+                        "reason": "token" if saw_token_issue else "notfound", "why": why})
 
     # ---- admin view (status + errors only, never tokens) ---------------
     @app.route("/api/admin/oauth/accounts")
