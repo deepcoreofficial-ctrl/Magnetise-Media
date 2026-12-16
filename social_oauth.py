@@ -223,8 +223,9 @@ def register(app, mysql, limiter, bot_secret, public_url):
             detail = str((js or {}).get("detail") or (js or {}).get("title") or (js or {}).get("error") or "")[:160]
             print(f"[social_oauth] tweet {post_id} lookup HTTP {st}: {detail}")
             if st in (401, 402, 403):
-                # token / plan / credits problem - not the user's fault; keep the account usable and show the reason to admins
-                _mark(acc["id"], "ERROR", f"tweet lookup HTTP {st}: {detail}")
+                # plan / credits / token problem on OUR side, not the user's: the connection itself is fine.
+                # Keep it ACTIVE (users see "Connected") and keep the reason in last_error for admins.
+                _mark(acc["id"], "ACTIVE" if st in (402, 403) else "ERROR", f"tweet lookup HTTP {st}: {detail}")
                 return None, None, "api"
             return None, None, "notfound"
         return str(t.get("author_id")), _metrics(t), None
@@ -398,6 +399,8 @@ def register(app, mysql, limiter, bot_secret, public_url):
             if err == "notfound":
                 continue
             if author == a["account_id"]:
+                if a["status"] == "ERROR":
+                    _mark(a["id"], "ACTIVE", None)
                 _save_post(a["account_id"], post_id, stats)
                 return jsonify({"success": True, "state": "OWNED", "account_id": author,
                                 "username": a["username"], "stats": list(stats)})
@@ -408,6 +411,8 @@ def register(app, mysql, limiter, bot_secret, public_url):
         if fx_author:
             for a in active:
                 if a["account_id"] == fx_author:
+                    if a["status"] == "ERROR":
+                        _mark(a["id"], "ACTIVE", None)
                     _save_post(a["account_id"], post_id, fx_stats)
                     return jsonify({"success": True, "state": "OWNED", "account_id": fx_author,
                                     "username": a["username"], "stats": list(fx_stats), "source": "fallback"})
