@@ -16,8 +16,26 @@ _READY = False
 ENABLED = {"X"}          # platforms shown on the page (add IG / YT / TT as they get built)
 
 
-def _flags(platform, series, followers):
-    """series = [(captured_at, views, likes, comments, shares), ...] oldest first."""
+def _median(xs):
+    return statistics.median(xs) if xs else 0
+
+
+def _baseline(rows):
+    """rows = [(views, likes, comments, shares)] of one campaign -> typical ratios (median), or None."""
+    ok = [r for r in rows if r[0] >= 1000]
+    if len(ok) < 4:
+        return None
+    return {"like": _median([r[1] / r[0] for r in ok]),
+            "reply": _median([r[2] / r[0] for r in ok]),
+            "repost": _median([r[3] / r[0] for r in ok]),
+            "n": len(ok)}
+
+
+def _flags(platform, series, followers, base=None):
+    """series = [(captured_at, views, likes, comments, shares), ...] oldest first.
+    base = campaign baseline ratios (see _baseline). Genuine clips of one campaign sit close to the
+    campaign's usual engagement ratio and keep it steady while views grow; botted views push the
+    ratio down (views without likes/replies/reposts)."""
     flags = []
     if not series:
         return "NONE", flags
@@ -27,10 +45,27 @@ def _flags(platform, series, followers):
 
     if v >= 1000:
         lr = l / v
-        if lr < 0.005:
-            flags.append(f"Very low likes/views ({lr*100:.2f}%) - normal is 1-5%"); score += 2
-        elif lr < 0.01:
-            flags.append(f"Low likes/views ({lr*100:.2f}%)"); score += 1
+        if base and base["like"] > 0:
+            rel = lr / base["like"]
+            if rel < 0.35:
+                flags.append(f"Likes/views {lr*100:.2f}% vs campaign usual {base['like']*100:.2f}% (only {rel*100:.0f}% of normal)"); score += 2
+            elif rel < 0.6:
+                flags.append(f"Likes/views {lr*100:.2f}% below campaign usual {base['like']*100:.2f}%"); score += 1
+            elif rel > 4:
+                flags.append(f"Likes/views {lr*100:.2f}% is {rel:.1f}x campaign usual (possible fake likes)"); score += 1
+            if base["repost"] > 0 and v >= 3000:
+                rr = (s / v) / base["repost"]
+                if rr < 0.2:
+                    flags.append("Reposts far below campaign usual"); score += 1
+            if base["reply"] > 0 and v >= 3000:
+                cr = (c / v) / base["reply"]
+                if cr < 0.2:
+                    flags.append("Replies far below campaign usual"); score += 1
+        else:
+            if lr < 0.005:
+                flags.append(f"Very low likes/views ({lr*100:.2f}%) - normal is 1-5%"); score += 2
+            elif lr < 0.01:
+                flags.append(f"Low likes/views ({lr*100:.2f}%)"); score += 1
     if v >= 5000 and c == 0:
         flags.append("High views but zero replies"); score += 1
     if v >= 5000 and s == 0:
@@ -44,6 +79,14 @@ def _flags(platform, series, followers):
         elif ratio > 30:
             flags.append(f"Views {ratio:.0f}x the account's followers"); score += 1
 
+    # ratio trend: views grew a lot but likes did not follow
+    if len(series) >= 2:
+        fv, fl = int(series[0][1] or 0), int(series[0][2] or 0)
+        if fv >= 500 and v >= fv * 3 and fl > 0:
+            r0, r1 = fl / fv, l / v
+            if r1 < r0 * 0.4:
+                flags.append(f"Engagement ratio fell {r0*100:.2f}% -> {r1*100:.2f}% while views grew {v/fv:.1f}x"); score += 2
+
     # growth spikes between snapshots
     deltas = []
     for i in range(1, len(series)):
@@ -55,10 +98,6 @@ def _flags(platform, series, followers):
         med = statistics.median(deltas[:-1]) or 1
         if last >= 2000 and last > med * 8:
             flags.append(f"Sudden spike: +{last:,} views in one refresh (usual +{int(med):,})"); score += 2
-    if len(series) >= 2:
-        first_v = int(series[0][1] or 0)
-        if v >= 5000 and first_v > 0 and (v - first_v) > first_v * 10 and len(series) <= 6:
-            flags.append("Views multiplied >10x since tracking began"); score += 1
 
     level = "HIGH" if score >= 4 else "MEDIUM" if score >= 2 else "LOW" if score >= 1 else "CLEAN"
     return level, flags
@@ -163,22 +202,50 @@ def register(app, mysql, bot_secret):
             for r in cur.fetchall():
                 fol[int(r["discord_id"])] = int(r["f"] or 0)
             cur.close()
+            # clips the website already knows (before snapshots existed) -> show them too
+            cur = mysql.connection.cursor()
+            q2 = ("SELECT c.url, c.views, c.likes, c.comments, c.shares, c.campaign_id, c.clipper_name "
+                  "FROM clips c WHERE LOWER(c.platform) IN ('x','twitter')")
+            try:
+                cur.execute(q2)
+            except Exception:
+                cur.execute("SELECT url, views, 0 likes, 0 comments, 0 shares, campaign_id, clipper_name "
+                            "FROM clips WHERE LOWER(platform) IN ('x','twitter')")
+            known = cur.fetchall()
+            cur.close()
+            import datetime as _dt
+            for k in known:
+                u = (k["url"] or "").strip()
+                if not u or u in by or user:
+                    continue
+                if campaign and (k["campaign_id"] or "") != campaign:
+                    continue
+                by[u] = [{"url": u, "clip_id": None, "discord_id": None, "campaign": k["campaign_id"],
+                          "views": k["views"] or 0, "likes": k["likes"] or 0, "comments": k["comments"] or 0,
+                          "shares": k["shares"] or 0, "captured_at": _dt.datetime.now(), "_noshot": True}]
+            per_camp = {}
+            for url, lst in by.items():
+                r = lst[-1]
+                per_camp.setdefault(r["campaign"], []).append(
+                    (int(r["views"]), int(r["likes"]), int(r["comments"]), int(r["shares"])))
+            bases = {k: _baseline(v) for k, v in per_camp.items()}
             out = []
             for url, lst in by.items():
                 series = [(r["captured_at"], r["views"], r["likes"], r["comments"], r["shares"]) for r in lst]
                 did = lst[-1]["discord_id"]
                 f = fol.get(int(did), 0) if did else 0
-                level, flags = _flags(platform, series, f)
                 last = lst[-1]
+                level, flags = _flags(platform, series, f, bases.get(last["campaign"]))
+                noshot = bool(last.get("_noshot")) if isinstance(last, dict) else False
                 out.append({
                     "url": url, "clip_id": last["clip_id"], "discord_id": str(did or ""),
                     "campaign": last["campaign"], "followers": f,
                     "views": int(last["views"]), "likes": int(last["likes"]),
                     "comments": int(last["comments"]), "shares": int(last["shares"]),
-                    "level": level, "flags": flags,
-                    "first_seen": lst[0]["captured_at"].strftime("%Y-%m-%d %H:%M"),
-                    "updated": last["captured_at"].strftime("%Y-%m-%d %H:%M"),
-                    "series": [[s[0].strftime("%d %b %H:%M"), int(s[1])] for s in series][-60:],
+                    "level": level, "flags": flags, "no_snapshots": noshot,
+                    "first_seen": "-" if noshot else lst[0]["captured_at"].strftime("%Y-%m-%d %H:%M"),
+                    "updated": "-" if noshot else last["captured_at"].strftime("%Y-%m-%d %H:%M"),
+                    "series": [] if noshot else [[s_[0].strftime("%d %b %H:%M"), int(s_[1])] for s_ in series][-60:],
                 })
             order = {"HIGH": 0, "MEDIUM": 1, "LOW": 2, "CLEAN": 3, "NONE": 4}
             out.sort(key=lambda c: (order.get(c["level"], 9), -(c["clip_id"] or 0)))
@@ -196,29 +263,29 @@ def register(app, mysql, bot_secret):
 PAGE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Clip Analytics</title>
 <style>
-body{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;background:#0d0f14;color:#e6e8ee}
-header{padding:16px 22px;border-bottom:1px solid #222733;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+body{margin:0;font-family:'Inter',system-ui,Segoe UI,Arial,sans-serif;background:#0a0a0a;color:#e6e8ee}
+header{padding:16px 22px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 h1{font-size:18px;margin:0 14px 0 0}
-select,input,button{background:#171b24;color:#e6e8ee;border:1px solid #2a3040;border-radius:8px;padding:8px 10px;font-size:13px}
+select,input,button{background:#161616;color:#e6e8ee;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:8px 10px;font-size:13px}
 button{cursor:pointer}
-a{color:#7fb0ff}
+a{color:#fff}
 main{padding:18px 22px}
 .sum{display:flex;gap:12px;margin-bottom:16px;flex-wrap:wrap}
-.card{background:#141822;border:1px solid #222733;border-radius:12px;padding:12px 16px;min-width:120px}
+.card{background:#161616;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:12px 16px;min-width:120px}
 .card b{display:block;font-size:20px}
 table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{padding:9px 8px;border-bottom:1px solid #1f2430;text-align:left;vertical-align:top}
-th{color:#8b93a7;font-weight:600}
+th,td{padding:9px 8px;border-bottom:1px solid rgba(255,255,255,0.06);text-align:left;vertical-align:top}
+th{color:#8a9aaa;font-weight:600}
 .lv{padding:2px 9px;border-radius:99px;font-size:12px;font-weight:700}
 .HIGH{background:#5b1d24;color:#ff8d98}.MEDIUM{background:#5a4510;color:#ffd166}
 .LOW{background:#263349;color:#9cc2ff}.CLEAN{background:#12402b;color:#6fe3a5}
-.flags{color:#aab1c3;font-size:12px;margin-top:4px}
-tr.row{cursor:pointer}tr.row:hover{background:#12161f}
-.det{background:#0f121a}
+.flags{color:#8a9aaa;font-size:12px;margin-top:4px}
+tr.row{cursor:pointer}tr.row:hover{background:#111}
+.det{background:#0d0d0d}
 canvas{width:100%;height:170px}
-.muted{color:#7d8599}
+.muted{color:#8a9aaa}
 </style></head><body>
-<header><h1>Clip Analytics</h1>
+<header id="hd"><h1>Clip Analytics</h1>
 <select id="plat"></select>
 <select id="camp"><option value="">All campaigns</option></select>
 <input id="usr" placeholder="User (Discord ID)" style="width:170px">
@@ -254,13 +321,14 @@ function render(){
 function tog(i){const r=$('d'+i);r.style.display=r.style.display==='none'?'table-row':'none';if(r.style.display!=='none')draw(i)}
 function draw(i){
   const s=window._L[i].series,c=$('g'+i),x=c.getContext('2d'),W=c.width,H=c.height;x.clearRect(0,0,W,H);
-  if(s.length<2){x.fillStyle='#7d8599';x.fillText('Not enough snapshots yet - graph fills as refreshes happen',10,30);return}
+  if(s.length<2){x.fillStyle='#8a9aaa';x.fillText('Not enough snapshots yet - graph fills as refreshes happen',10,30);return}
   const mx=Math.max(...s.map(p=>p[1]))||1,P=30;
-  x.strokeStyle='#2a3040';x.beginPath();x.moveTo(P,10);x.lineTo(P,H-20);x.lineTo(W-10,H-20);x.stroke();
-  x.fillStyle='#7d8599';x.font='11px sans-serif';x.fillText(fmt(mx),2,14);x.fillText('0',14,H-22);
+  x.strokeStyle='rgba(255,255,255,0.12)';x.beginPath();x.moveTo(P,10);x.lineTo(P,H-20);x.lineTo(W-10,H-20);x.stroke();
+  x.fillStyle='#8a9aaa';x.font='11px sans-serif';x.fillText(fmt(mx),2,14);x.fillText('0',14,H-22);
   x.fillText(s[0][0],P,H-5);x.fillText(s[s.length-1][0],W-90,H-5);
-  x.strokeStyle='#5aa2ff';x.lineWidth=2;x.beginPath();
+  x.strokeStyle='#fff';x.lineWidth=2;x.beginPath();
   s.forEach((p,k)=>{const px=P+(W-P-14)*k/(s.length-1),py=H-20-(H-34)*p[1]/mx;k?x.lineTo(px,py):x.moveTo(px,py)});x.stroke();
 }
+if(location.search.includes('embed=1')){$('hd').querySelector('a').remove();$('hd').querySelector('h1').remove()}
 $('lvl').onchange=render;load();
 </script></body></html>"""

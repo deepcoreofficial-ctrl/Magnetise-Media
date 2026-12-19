@@ -668,6 +668,7 @@
         <div class="sb-item" data-role="super" id="nav-allcampaigns" onclick="showPage('allcampaigns',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>All Campaigns</div>
         <div class="sb-item" data-role="super" id="nav-clips" onclick="showPage('clips',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>Clips</div>
         <div class="sb-item" data-role="all" id="nav-mycampaigns" onclick="showPage('mycampaigns',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>My Campaigns</div>
+        <div class="sb-item" data-role="super" id="nav-analytics" onclick="showPage('analytics',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Analytics</div>
         <div class="sb-item" data-role="super" id="nav-inspect" onclick="showPage('inspect',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>Inspection</div>
         <div class="sb-item" data-role="all" id="nav-appeals" onclick="showPage('appeals',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>Appeals</div>
         <div class="sb-item" data-role="super" id="nav-permits" onclick="showPage('permits',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 12l2 2 4-4"/><path d="M21 12c-1 0-3-1-3-3s2-3 3-3-1-3-3-3-3 2-3 3-1-3-3-3-3 2-3 3-3 1-3 3 2 3 3 3-2 3-3 3 1 3 3 3 3-2 3-3 1 3 3 3 3-2 3-3z"/></svg>Permits</div>
@@ -697,6 +698,12 @@
             <div class="stat-card"><div class="stat-label">Total Clients</div><div class="stat-value" id="statTotal">—</div></div>
             <div class="stat-card"><div class="stat-label">Completed</div><div class="stat-value green" id="statCompleted">—</div></div>
         </div>
+    </div>
+
+    <!-- ANALYTICS -->
+    <div class="admin-page" id="page-analytics" style="max-width:1400px;">
+        <div class="admin-page-head"><h1>Analytics</h1><p>Clip growth and botting checks, platform-wise</p></div>
+        <iframe id="analyticsFrame" style="width:100%;height:78vh;border:1px solid var(--border);border-radius:14px;background:#0a0a0a;" title="Analytics"></iframe>
     </div>
 
     <!-- SIGNUPS -->
@@ -1291,6 +1298,7 @@ function showPage(name, el){
     if(name==='allcampaigns') loadAllCampaignsPage();
     if(name==='clips') loadClipsPage();
     if(name==='inspect') loadInspect();
+    if(name==='analytics'){ const f=document.getElementById('analyticsFrame'); if(f && !f.src) f.src='/admin/analytics?embed=1'; }
 }
 
 // ---- Admin Clips page (browse a campaign's clips, read-only + delete) ----
