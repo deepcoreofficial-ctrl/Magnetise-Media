@@ -4133,6 +4133,12 @@ try:
 except Exception as _e:
     print(f"social_oauth not loaded: {_e}")
 
+try:
+    import analytics
+    analytics.register(app, mysql, BOT_SECRET)
+except Exception as _e:
+    print(f"analytics not loaded: {_e}")
+
 # ==========================================
 # RUN
 # ==========================================
