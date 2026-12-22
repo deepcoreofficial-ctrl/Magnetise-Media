@@ -10,6 +10,7 @@ Botting flags are HEURISTICS (hints for a human to check), not proof.
 Currently enabled platform: X.  Other platforms use the same table and just get switched on.
 """
 import statistics
+from analytics_ui import PAGE, PAGE2
 from flask import request, jsonify, session, Response
 
 _READY = False
@@ -102,6 +103,39 @@ def _flags(platform, series, followers, base=None):
     return score, flags
 
 
+TARGET_ER = 0.01      # the usual campaign engagement requirement (1%)
+
+
+def _stdev(xs):
+    return statistics.pstdev(xs) if len(xs) > 1 else 0.0
+
+
+def _exact(series, user_ratios):
+    """Botters buy views, then add exactly enough likes to just clear the engagement rule, so the ratio sits
+    right on the threshold and never moves. Real audiences scatter around it. -> (score, flags)"""
+    flags, score = [], 0
+    if not series:
+        return 0, flags
+    _, v, l, c, s_ = series[-1]
+    v, l = int(v or 0), int(l or 0)
+    if v >= 1000:
+        lr = l / v
+        d = abs(lr - TARGET_ER)
+        if d <= 0.0005:
+            flags.append(f"Likes/views {lr*100:.2f}% is almost EXACTLY the 1% target (genuine clips scatter around it)"); score += 3
+        elif d <= 0.0015:
+            flags.append(f"Likes/views {lr*100:.2f}% sits tightly on the 1% target (+/-0.15%)"); score += 1
+    ur = [r for r in (user_ratios or []) if r is not None]
+    if len(ur) >= 3 and _stdev(ur) < 0.0008 and 0.006 <= (sum(ur) / len(ur)) <= 0.016:
+        flags.append(f"All of this clipper's clips show the same engagement ({sum(ur)/len(ur)*100:.2f}% +/- {_stdev(ur)*100:.2f}%) - unnaturally uniform"); score += 2
+    pts = [(int(x[1] or 0), int(x[2] or 0)) for x in series if int(x[1] or 0) >= 500]
+    if len(pts) >= 4 and pts[-1][0] >= pts[0][0] * 2:
+        rs = [b / a for a, b in pts]
+        if _stdev(rs) < 0.0005:
+            flags.append(f"Likes grow in lock-step with views (ratio frozen at {rs[-1]*100:.2f}% over {len(rs)} snapshots)"); score += 2
+    return score, flags
+
+
 def _level(score):
     return "HIGH" if score >= 4 else "MEDIUM" if score >= 2 else "LOW" if score >= 1 else "CLEAN"
 
@@ -140,7 +174,7 @@ def _extra(meta, submitted_at, views, user_median_views, organic_median=0):
     return score, flags
 
 
-def register(app, mysql, bot_secret):
+def register(app, mysql, bot_secret, resync=None):
     import json as _json
     import re as _re
     import urllib.request
@@ -377,8 +411,15 @@ def register(app, mysql, bot_secret):
         for r in cur.fetchall():
             by.setdefault(r["url"], []).append(r)
 
-        # website's own clip rows (older clips without snapshots) + submit time
-        added, known = {}, []
+        # website's own clip rows (older clips without snapshots) + submit time + review status
+        added, known, status_of = {}, [], {}
+        try:
+            cur.execute("SELECT url, status, reject_reason, reviewed_by FROM clips")
+            for k in cur.fetchall():
+                if k["url"]:
+                    status_of[k["url"].strip()] = k
+        except Exception:
+            pass
         try:
             cur.execute("SELECT url, views, campaign_id, clipper_name, added_at FROM clips "
                         "WHERE LOWER(platform) IN ('x','twitter')")
@@ -434,13 +475,15 @@ def register(app, mysql, bot_secret):
         cur.close()
 
         nm = names()
-        per_camp, per_user = {}, {}
+        per_camp, per_user, user_ratio = {}, {}, {}
         for url, lst in by.items():
             r = lst[-1]
             t4 = (int(r["views"]), int(r["likes"]), int(r["comments"]), int(r["shares"]))
             per_camp.setdefault(r["campaign"], []).append(t4)
             if r["discord_id"]:
                 per_user.setdefault(int(r["discord_id"]), []).append(t4[0])
+                if t4[0] >= 1000:
+                    user_ratio.setdefault(int(r["discord_id"]), []).append(t4[1] / t4[0])
         bases = {k: _baseline(v) for k, v in per_camp.items()}
 
         out = []
@@ -460,6 +503,19 @@ def register(app, mysql, bot_secret):
             s2, f2 = _extra(m, submitted, int(last["views"]), umed, tlm.get(did, 0) if did else 0)
             score += s2
             flags += f2
+            s3, f3 = _exact(series, user_ratio.get(did, []) if did else [])
+            score += s3
+            flags += f3
+            stt = status_of.get(url) or {}
+            views_now = int(last["views"])
+            org = tlm.get(did, 0) if did else 0
+            if org:
+                exp_lo, exp_hi, exp_basis = int(org * 0.4), int(org * 3), "recent posts of this account"
+            elif f:
+                exp_lo, exp_hi, exp_basis = int(f * 0.1), int(f * 3), "follower count (typical organic reach 0.1x-3x)"
+            else:
+                exp_lo = exp_hi = 0
+                exp_basis = ""
             out.append({
                 "url": url, "clip_id": last["clip_id"], "discord_id": str(did or ""),
                 "who": ", ".join(handles.get(did, [])) or (m or {}).get("handle") and "@" + m["handle"] or last.get("_who") or "",
@@ -474,6 +530,14 @@ def register(app, mysql, bot_secret):
                 "series": [] if noshot else [[s_[0].strftime("%d %b %H:%M"), int(s_[1]), int(s_[2]), int(s_[3]), int(s_[4])]
                                              for s_ in series][-80:],
                 "base": bases.get(last["campaign"]),
+                "status": (stt.get("status") or "pending").lower(), "reject_reason": stt.get("reject_reason") or "",
+                "reviewed_by": stt.get("reviewed_by") or "",
+                "organic_median": org, "expected_low": exp_lo, "expected_high": exp_hi, "expected_basis": exp_basis,
+                "er": (int(last["likes"]) / views_now) if views_now else 0,
+                "interactions": int(last["likes"]) + int(last["comments"]) + int(last["shares"]),
+                "joined": m["joined"].strftime("%d %b %Y") if m and m.get("joined") else "-",
+                "avatar": (m or {}).get("avatar") or "",
+                "snapshots": 0 if noshot else len(lst),
                 "acct": {k: (m[k] if m else None) for k in ("followers", "following", "statuses")} if m else None,
             })
         out.sort(key=lambda c: (c["rating"], -(c["clip_id"] or 0)))
@@ -511,7 +575,8 @@ def register(app, mysql, bot_secret):
             cur = mysql.connection.cursor()
             cur.execute("SELECT fetched_at FROM clip_meta WHERE url=%s", (url[:500],))
             row = cur.fetchone()
-            stale = (not row) or (_dt.datetime.now() - row["fetched_at"]).total_seconds() > 30 * 60
+            force = request.args.get("refresh") == "1"
+            stale = force or (not row) or (_dt.datetime.now() - row["fetched_at"]).total_seconds() > 30 * 60
             if stale and platform == "X":
                 m = fetch_fx(url)
                 if m:
@@ -527,7 +592,7 @@ def register(app, mysql, bot_secret):
             if platform == "X" and did.isdigit() and tl:
                 cur.execute("SELECT fetched_at FROM acct_timeline WHERE discord_id=%s", (int(did),))
                 r0 = cur.fetchone()
-                if (not r0) or (_dt.datetime.now() - r0["fetched_at"]).total_seconds() > 24 * 3600:
+                if force or (not r0) or (_dt.datetime.now() - r0["fetched_at"]).total_seconds() > 24 * 3600:
                     vs, err = tl(int(did), 20)
                     if vs:
                         cur.execute("REPLACE INTO acct_timeline (discord_id, median_views, n) VALUES (%s,%s,%s)",
@@ -542,6 +607,49 @@ def register(app, mysql, bot_secret):
             return jsonify({"success": True, "clip": clip, "insights": ins})
         except Exception as e:
             return jsonify({"success": False, "message": str(e)}), 500
+
+    @app.route("/api/admin/analytics/decision", methods=["POST"])
+    def analytics_decision():
+        """Approve / reject a clip from the website. Updates the website rows, re-syncs the campaign totals and
+        queues the change for the Discord bot (outbox) so Discord matches."""
+        if not admin_ok():
+            return jsonify({"success": False}), 401
+        d = request.get_json(silent=True) or {}
+        url = (d.get("url") or "").strip()
+        decision = (d.get("decision") or "").lower()
+        reason = (d.get("reason") or "").strip()[:300]
+        if decision not in ("approved", "rejected") or not url:
+            return jsonify({"success": False, "message": "Bad request"}), 400
+        if decision == "rejected" and not reason:
+            return jsonify({"success": False, "message": "A reason is required to reject"}), 400
+        who = session.get("admin_name") or session.get("admin_email") or "admin"
+        try:
+            cur = mysql.connection.cursor()
+            cur.execute("UPDATE top_clips SET status=%s, reject_reason=%s, reviewed_by=%s WHERE url=%s",
+                        (decision, reason or None, who, url))
+            cur.execute("UPDATE clips SET status=%s, reject_reason=%s, reviewed_by=%s WHERE url=%s",
+                        (decision, reason or None, who, url))
+            cur.execute("SELECT DISTINCT campaign_id FROM top_clips WHERE url=%s UNION SELECT DISTINCT campaign_id FROM clips WHERE url=%s",
+                        (url, url))
+            cids = [r["campaign_id"] for r in cur.fetchall() if r.get("campaign_id")]
+            for cid in cids:
+                if resync:
+                    resync(cur, cid)
+                cur.execute("INSERT INTO clip_sync_outbox (campaign_id, clip_url, status, reason) VALUES (%s,%s,%s,%s)",
+                            (cid, url, decision, reason or None))
+            mysql.connection.commit()
+            cur.close()
+            return jsonify({"success": True, "status": decision, "reason": reason})
+        except Exception as e:
+            try: mysql.connection.rollback()
+            except Exception: pass
+            return jsonify({"success": False, "message": str(e)}), 500
+
+    @app.route("/admin/analytics/clip")
+    def analytics_clip_page():
+        if not session.get("admin_logged_in"):
+            return Response("", 302, {"Location": "/admin"})
+        return Response(PAGE2, mimetype="text/html")
 
     @app.route("/api/admin/analytics/insights", methods=["POST"])
     def analytics_insight_upload():
@@ -599,127 +707,3 @@ def register(app, mysql, bot_secret):
         if not session.get("admin_logged_in"):
             return Response("", 302, {"Location": "/admin"})
         return Response(PAGE, mimetype="text/html")
-
-
-PAGE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Clip Analytics</title>
-<style>
-body{margin:0;font-family:'Inter',system-ui,Segoe UI,Arial,sans-serif;background:#0a0a0a;color:#e6e8ee}
-header{padding:14px 18px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-select,input,button,textarea{background:#161616;color:#e6e8ee;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:8px 10px;font-size:13px;font-family:inherit}
-button{cursor:pointer}a{color:#fff}
-main{padding:16px 18px}
-.sum{display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap}
-.card{background:#161616;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:10px 14px;min-width:110px}
-.card b{display:block;font-size:20px}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{padding:9px 8px;border-bottom:1px solid rgba(255,255,255,0.06);text-align:left;vertical-align:middle}
-th{color:#8a9aaa;font-weight:600}
-tr.row{cursor:pointer}tr.row:hover{background:#111}
-.rt{display:inline-block;min-width:44px;text-align:center;padding:3px 10px;border-radius:99px;font-weight:700}
-.CLEAN{background:#12402b;color:#6fe3a5}.LOW{background:#263349;color:#9cc2ff}.MEDIUM{background:#5a4510;color:#ffd166}.HIGH{background:#5b1d24;color:#ff8d98}
-.muted{color:#8a9aaa}
-.det{background:#0d0d0d}
-.grid{display:grid;grid-template-columns:1.4fr 1fr;gap:16px;padding:12px 4px}
-@media(max-width:900px){.grid{grid-template-columns:1fr}}
-canvas{width:100%;height:190px}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13px;margin-bottom:10px}
-.kv span:nth-child(odd){color:#8a9aaa}
-.fl{margin:6px 0;padding:6px 10px;border-left:3px solid #ffd166;background:#161616;font-size:12.5px;border-radius:4px}
-.thumb{width:130px;height:90px;object-fit:cover;border-radius:8px;border:1px solid rgba(255,255,255,0.12);cursor:zoom-in}
-.ins{display:inline-block;margin:0 8px 8px 0;font-size:11px;color:#8a9aaa;vertical-align:top}
-h4{margin:12px 0 6px;font-size:13px;color:#fff}
-</style></head><body>
-<header id="hd">
-<select id="plat"></select>
-<select id="camp"><option value="">All campaigns</option></select>
-<input id="usr" placeholder="User (Discord ID)" style="width:160px">
-<select id="lvl"><option value="">All ratings</option><option value="HIGH">Suspicious</option><option value="MEDIUM">Check</option><option value="LOW">Slight</option><option value="CLEAN">Genuine</option></select>
-<button onclick="load()">Apply</button></header>
-<main>
-<div class="sum" id="sum"></div>
-<div class="muted" style="margin-bottom:10px">Overall = 100 minus penalties. It is a hint to check by hand, not proof. Click a clip for graph, ratios and insights. Audience demographics are not available for X (platform does not provide them).</div>
-<table><thead><tr><th>#</th><th>Clip</th><th>Campaign</th><th>User</th><th>Views</th><th>Likes</th><th>Replies</th><th>Reposts</th><th>Overall</th></tr></thead><tbody id="tb"></tbody></table>
-</main>
-<script>
-let DATA=[],OPEN=null;
-const $=id=>document.getElementById(id);
-const fmt=n=>(n===null||n===undefined)?'-':Number(n).toLocaleString();
-const pc=(a,b)=>b?((a/b)*100).toFixed(2)+'%':'-';
-const LBL={CLEAN:'Genuine',LOW:'Slight',MEDIUM:'Check',HIGH:'Suspicious'};
-function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
-async function load(){
-  const q=new URLSearchParams({platform:$('plat').value||'X',campaign:$('camp').value,user:$('usr').value.trim()});
-  const r=await fetch('/api/admin/analytics/clips?'+q);const d=await r.json();
-  if(!d.success){$('tb').innerHTML='<tr><td colspan=9>'+esc(d.message||'Not allowed')+'</td></tr>';return}
-  if(!$('plat').options.length){d.enabled.forEach(p=>$('plat').add(new Option(p,p)))}
-  const cur=$('camp').value;$('camp').length=1;d.campaigns.forEach(c=>$('camp').add(new Option(c.name,c.key)));$('camp').value=cur;
-  DATA=d.clips;render();
-}
-function render(){
-  const lv=$('lvl').value;const L=DATA.filter(c=>!lv||c.level===lv);window._L=L;
-  const cnt=k=>DATA.filter(c=>c.level===k).length;
-  $('sum').innerHTML=[['Clips',DATA.length],['Suspicious',cnt('HIGH')],['Check',cnt('MEDIUM')],['Slight',cnt('LOW')],['Genuine',cnt('CLEAN')]]
-    .map(x=>'<div class="card"><span class="muted">'+x[0]+'</span><b>'+x[1]+'</b></div>').join('');
-  $('tb').innerHTML=L.map((c,i)=>'<tr class="row" onclick="tog('+i+')"><td>'+(i+1)+'</td><td><a href="'+esc(c.url)+'" target="_blank" onclick="event.stopPropagation()">open</a></td><td>'+esc(c.campaign_name)+'</td><td>'+esc(c.who||c.discord_id)+'</td><td>'+fmt(c.views)+'</td><td>'+fmt(c.likes)+'</td><td>'+fmt(c.comments)+'</td><td>'+fmt(c.shares)+'</td><td><span class="rt '+c.level+'">'+c.rating+'</span></td></tr><tr class="det" id="d'+i+'" style="display:none"><td colspan="9" id="dc'+i+'"></td></tr>').join('');
-}
-async function tog(i){
-  const r=$('d'+i);
-  if(r.style.display!=='none'){r.style.display='none';return}
-  r.style.display='table-row';$('dc'+i).innerHTML='<div class="muted" style="padding:14px">Loading...</div>';
-  const c=window._L[i];
-  const q=new URLSearchParams({url:c.url,platform:$('plat').value||'X',campaign:c.campaign||'',discord_id:c.discord_id||''});
-  const d=await(await fetch('/api/admin/analytics/detail?'+q)).json();
-  if(!d.success||!d.clip){$('dc'+i).innerHTML='<div class="muted" style="padding:14px">'+esc(d.message||'No data')+'</div>';return}
-  detail(i,d.clip,d.insights);
-}
-function detail(i,c,ins){
-  const b=c.base,a=c.acct;
-  const kv=[
-   ['Overall',c.rating+' / 100 ('+LBL[c.level]+')'],
-   ['Posted',c.posted],['Submitted',c.submitted],['Tracking since',c.first_seen],
-   ['Likes / views',pc(c.likes,c.views)+(b?'   (campaign usual '+(b.like*100).toFixed(2)+'%)':'')],
-   ['Replies / views',pc(c.comments,c.views)+(b?'   (usual '+(b.reply*100).toFixed(2)+'%)':'')],
-   ['Reposts / views',pc(c.shares,c.views)+(b?'   (usual '+(b.repost*100).toFixed(2)+'%)':'')],
-   ['Account',a?('followers '+fmt(a.followers)+', following '+fmt(a.following)+', posts '+fmt(a.statuses)):('followers '+fmt(c.followers))]
-  ].map(x=>'<span>'+x[0]+'</span><span>'+esc(x[1])+'</span>').join('');
-  const fl=c.flags.length?c.flags.map(f=>'<div class="fl">'+esc(f)+'</div>').join(''):'<div class="muted">No warning signs found.</div>';
-  const imgs=ins.map(x=>'<span class="ins"><a href="/api/admin/analytics/insight/'+x.id+'" target="_blank"><img class="thumb" src="/api/admin/analytics/insight/'+x.id+'"></a><br>'+esc(x.kind)+(x.note?': '+esc(x.note):'')+' <a href="#" onclick="delIns('+x.id+','+i+');return false">remove</a></span>').join('');
-  $('dc'+i).innerHTML='<div class="grid"><div><div class="muted" style="margin-bottom:4px">Views over time</div><canvas id="g'+i+'" width="760" height="190"></canvas>'
-   +'<h4>Admin insights (screenshots from X analytics)</h4><div>'+imgs+'</div>'
-   +'<div style="margin-top:6px"><select id="k'+i+'"><option value="graph">Graph</option><option value="sources">Source of views</option><option value="insight">Other</option></select> <input type="file" id="f'+i+'" accept="image/*"> <input id="n'+i+'" placeholder="Note (optional)" style="width:170px"> <button onclick="up('+i+')">Upload insights</button></div></div>'
-   +'<div><div class="kv">'+kv+'</div><h4>Signals</h4>'+fl+'<div style="margin-top:14px"><button onclick="shame('+i+')" style="border-color:#8a2b36;color:#ff8d98">Send to Hall of Shame</button></div></div></div>';
-  window._D=window._D||{};window._D[i]=c;draw(i,c);
-}
-async function shame(i){
-  const c=window._L[i];
-  if(!c.discord_id){alert('No Discord user is linked to this clip yet.');return}
-  if(!confirm('Send this clip/user to the Hall of Shame logs on Discord? Nothing is banned until an admin runs it there.'))return;
-  const d=await(await fetch('/api/admin/analytics/shame-request',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({discord_id:c.discord_id,url:c.url,campaign_name:c.campaign_name,views:c.views,rating:c.rating,flags:c.flags})})).json();
-  alert(d.message||'Done');
-}
-async function up(i){
-  const f=$('f'+i).files[0];if(!f){alert('Choose an image');return}
-  const fd=new FormData();fd.append('image',f);fd.append('url',window._L[i].url);fd.append('kind',$('k'+i).value);fd.append('note',$('n'+i).value);
-  const d=await(await fetch('/api/admin/analytics/insights',{method:'POST',body:fd})).json();
-  if(!d.success){alert(d.message||'Failed');return}
-  $('d'+i).style.display='none';tog(i);
-}
-async function delIns(id,i){
-  if(!confirm('Remove this image?'))return;
-  await fetch('/api/admin/analytics/insight/'+id+'/delete',{method:'POST'});
-  $('d'+i).style.display='none';tog(i);
-}
-function draw(i,c){
-  const s=c.series,cv=$('g'+i),x=cv.getContext('2d'),W=cv.width,H=cv.height;x.clearRect(0,0,W,H);
-  x.font='11px sans-serif';
-  if(s.length<2){x.fillStyle='#8a9aaa';x.fillText('Graph fills as hourly snapshots come in ('+s.length+' so far).',10,30);return}
-  const mx=Math.max(...s.map(p=>p[1]))||1,P=36;
-  x.strokeStyle='rgba(255,255,255,0.12)';x.beginPath();x.moveTo(P,10);x.lineTo(P,H-20);x.lineTo(W-10,H-20);x.stroke();
-  x.fillStyle='#8a9aaa';x.fillText(fmt(mx),2,14);x.fillText('0',24,H-22);x.fillText(s[0][0],P,H-5);x.fillText(s[s.length-1][0],W-80,H-5);
-  x.strokeStyle='#fff';x.lineWidth=2;x.beginPath();
-  s.forEach((p,k)=>{const px=P+(W-P-14)*k/(s.length-1),py=H-20-(H-34)*p[1]/mx;k?x.lineTo(px,py):x.moveTo(px,py)});x.stroke();
-}
-$('lvl').onchange=render;load();
-</script></body></html>"""

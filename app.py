@@ -4135,7 +4135,7 @@ except Exception as _e:
 
 try:
     import analytics
-    analytics.register(app, mysql, BOT_SECRET)
+    analytics.register(app, mysql, BOT_SECRET, resync=resync_campaign_views)
 except Exception as _e:
     print(f"analytics not loaded: {_e}")
 
