@@ -941,6 +941,10 @@ def admin_clients():
     else:
         cur.execute(base + " WHERE c.assigned_admin_email=%s ORDER BY u.created_at DESC", (a['email'],))
     clients = cur.fetchall()
+    try:
+        attach_fee(cur, clients, admin=True)
+    except Exception as _e:
+        print(f"attach_fee(admin) failed: {_e}")
     cur.close()
     for c in clients:
         c['show_campaign_link'] = 0 if str(c.get('show_campaign_link')) == '0' else 1
@@ -1056,6 +1060,127 @@ def reject():
     cur.close()
     return jsonify({'success': True})
 
+
+# ==========================================
+# MANAGEMENT FEE (Yes / No / Trial) + payment amounts
+# ==========================================
+_FEE_READY = False
+FEE_DEFAULT_TEXT = {'NO': 'No details provided by admin.',
+                    'TRIAL': 'This is a trial budget, so no management fee is taken by Magnetise Media.'}
+
+
+def ensure_fee_cols():
+    """Add the fee / payment columns to campaigns once. Safe to call often."""
+    global _FEE_READY
+    if _FEE_READY:
+        return
+    cur = mysql.connection.cursor()
+    ok = True
+    for ddl in ("ALTER TABLE campaigns ADD COLUMN fee_mode VARCHAR(8) NOT NULL DEFAULT 'NO'",
+                "ALTER TABLE campaigns ADD COLUMN fee_percent DECIMAL(5,2) NULL",
+                "ALTER TABLE campaigns ADD COLUMN fee_text VARCHAR(300) NULL",
+                "ALTER TABLE campaigns ADD COLUMN amount_paid DECIMAL(12,2) NULL",
+                "ALTER TABLE campaigns ADD COLUMN amount_received DECIMAL(12,2) NULL"):
+        try:
+            cur.execute(ddl)
+        except Exception as e:
+            if '1060' not in str(e):          # 1060 = column already exists
+                ok = False
+    try:
+        mysql.connection.commit()
+    except Exception:
+        pass
+    cur.close()
+    if ok:
+        _FEE_READY = True
+
+
+def _num(v):
+    try:
+        if v is None or str(v).strip() == '':
+            return None
+        return round(float(str(v).replace(',', '').replace('$', '')), 2)
+    except Exception:
+        return None
+
+
+def fee_info(row, admin=False):
+    """Everything the screens / PDFs need about the management fee of one campaign row."""
+    mode = (row.get('fee_mode') or 'NO').upper()
+    if mode not in ('YES', 'NO', 'TRIAL'):
+        mode = 'NO'
+    budget = float(row.get('budget_total') or 0)
+    pct = row.get('fee_percent')
+    pct = float(pct) if pct is not None else None
+    out = {'mode': mode, 'percent': pct, 'budget': budget,
+           'text': (row.get('fee_text') or '').strip() or FEE_DEFAULT_TEXT.get(mode, '')}
+    if mode == 'YES' and pct is not None:
+        fee = round(budget * pct / 100.0, 2)
+        out.update({'fee_amount': fee, 'guarantee_amount': round(budget - fee, 2), 'guarantee_percent': round(100 - pct, 2)})
+    else:
+        if mode == 'YES':
+            out['mode'] = 'NO'
+            out['text'] = FEE_DEFAULT_TEXT['NO']
+    pay = {'amount_paid': row.get('amount_paid'), 'amount_received': row.get('amount_received')}
+    for k, v in pay.items():
+        pay[k] = float(v) if v is not None else None
+    out['amount_paid'] = pay['amount_paid']
+    out['amount_received'] = pay['amount_received']
+    return out
+
+
+def attach_fee(cur, rows, admin=False, key='campaign_id'):
+    """Add row['fee'] (fee_info) to each row that has a campaign id. Client views never get payment amounts."""
+    ensure_fee_cols()
+    ids = list({r.get(key) for r in rows if r and r.get(key)})
+    info = {}
+    if ids:
+        cur.execute("SELECT campaign_id, budget_total, fee_mode, fee_percent, fee_text, amount_paid, amount_received "
+                    "FROM campaigns WHERE campaign_id IN (" + ",".join(["%s"] * len(ids)) + ")", tuple(ids))
+        for r in cur.fetchall():
+            info[r['campaign_id']] = fee_info(r)
+    for r in rows:
+        if r and r.get(key):
+            f = dict(info.get(r[key]) or fee_info({}))
+            if not admin:
+                f.pop('amount_paid', None)
+                f.pop('amount_received', None)
+            r['fee'] = f
+
+
+def fee_for_campaign(campaign_id):
+    """fee_info for one campaign using its own cursor (safe inside PDF builders)."""
+    ensure_fee_cols()
+    c2 = mysql.connection.cursor()
+    c2.execute("SELECT budget_total, fee_mode, fee_percent, fee_text, amount_paid, amount_received FROM campaigns WHERE campaign_id=%s",
+               (campaign_id,))
+    r = c2.fetchone() or {}
+    c2.close()
+    return fee_info(r)
+
+
+def save_fee_fields(cur, campaign_id, data):
+    """Apply fee_mode / fee_percent / fee_text / amount_paid / amount_received if present in the request."""
+    ensure_fee_cols()
+    sets, vals = [], []
+    if 'fee_mode' in data:
+        mode = (data.get('fee_mode') or 'NO').upper()
+        mode = mode if mode in ('YES', 'NO', 'TRIAL') else 'NO'
+        sets.append("fee_mode=%s"); vals.append(mode)
+        pct = _num(data.get('fee_percent'))
+        if mode == 'YES' and (pct is None or pct < 0 or pct > 100):
+            raise ValueError('Enter the management fee percentage (0-100)')
+        sets.append("fee_percent=%s"); vals.append(pct if mode == 'YES' else None)
+        txt = (data.get('fee_text') or '').strip()[:300]
+        sets.append("fee_text=%s"); vals.append(txt if mode != 'YES' and txt else None)
+    for k in ('amount_paid', 'amount_received'):
+        if k in data:
+            sets.append(f"{k}=%s"); vals.append(_num(data.get(k)))
+    if sets:
+        vals.append(campaign_id)
+        cur.execute("UPDATE campaigns SET " + ", ".join(sets) + " WHERE campaign_id=%s", tuple(vals))
+
+
 @app.route('/api/admin/create-campaign', methods=['POST'])
 def admin_create_campaign():
     if not is_super():
@@ -1096,6 +1221,7 @@ def admin_create_campaign():
                        (campaign_id, client_email, campaign_name, budget_total, target_views, start_date, expected_end_date, status, created_by)
                        VALUES (%s,%s,%s,%s,%s,%s,%s,'ACTIVE',%s)""",
                     (campaign_id, client_email, campaign_name, budget, views, start, end, session['admin_email']))
+        save_fee_fields(cur, campaign_id, data)
         if has_password:
             # Repeat client: keep the existing password, just make this the active campaign
             cur.execute("UPDATE users SET account_status='ACTIVE', campaign_id=%s WHERE email=%s",
@@ -1189,6 +1315,12 @@ def admin_update_campaign():
     if set_clauses:
         values.append(campaign_id)
         cur.execute(f"UPDATE campaigns SET {', '.join(set_clauses)} WHERE campaign_id=%s", tuple(values))
+    try:
+        save_fee_fields(cur, campaign_id, data)
+    except ValueError as ve:
+        mysql.connection.rollback()
+        cur.close()
+        return jsonify({'success': False, 'message': str(ve)}), 400
 
     # Keep the user's account_status in sync with the campaign status
     if new_status in ('ACTIVE', 'COMPLETED'):
@@ -2752,6 +2884,14 @@ def dashboard_data():
         row['budget_spent'] = 0
         row['budget_remaining'] = float(row.get('budget_total') or 0)
 
+    try:
+        _fc = mysql.connection.cursor()
+        attach_fee(_fc, [row])
+        attach_fee(_fc, all_campaigns)
+        _fc.close()
+    except Exception as _e:
+        print(f"attach_fee(client) failed: {_e}")
+    row['all_campaigns_fee'] = {c['campaign_id']: c.get('fee') for c in all_campaigns if c.get('campaign_id')}
     row['impersonating'] = bool(session.get('impersonator_email'))
     row['impersonator_email'] = session.get('impersonator_email')
 
@@ -3277,14 +3417,21 @@ def dashboard_report():
     story.append(t)
 
     story.append(Paragraph('Budget Breakdown', h2_style))
-    ops_fee = round(budget * 0.30)
-    view_budget = budget - ops_fee
-    bdata = [
-        ['Total Budget', f"${budget:,.0f}"],
-        ['Operations Fee (30%)', f"${ops_fee:,.0f}"],
-        ['View Guarantee (70%)', f"${view_budget:,.0f}"],
-        ['Cost per 1,000 Views (CPM)', f"${d['cpm_rate']:.2f}" if d['cpm_rate'] else 'N/A'],
-    ]
+    ensure_fee_cols()
+    _fi = fee_for_campaign(d['campaign_id'])
+    bdata = [['Total Budget', f"${budget:,.0f}"]]
+    if _fi['mode'] == 'YES':
+        bdata.append([f"Operations Fee ({_fi['percent']:g}%)", f"${_fi['fee_amount']:,.2f}"])
+        bdata.append([f"View Guarantee ({_fi['guarantee_percent']:g}%)", f"${_fi['guarantee_amount']:,.2f}"])
+    else:
+        bdata.append(['Management Fee', Paragraph(_fi['text'], normal_style)])
+    if _fi['amount_paid'] is not None:
+        bdata.append(['Amount Paid by Client', f"${_fi['amount_paid']:,.2f}"])
+    if _fi['amount_received'] is not None:
+        bdata.append(['Amount Received (after payment fees)', f"${_fi['amount_received']:,.2f}"])
+        if _fi['amount_paid'] is not None:
+            bdata.append(['Payment Processing Fees', f"${max(0.0, _fi['amount_paid'] - _fi['amount_received']):,.2f}"])
+    bdata.append(['Cost per 1,000 Views (CPM)', f"${d['cpm_rate']:.2f}" if d['cpm_rate'] else 'N/A'])
     bt = Table(bdata, colWidths=[120*mm, 50*mm])
     bt.setStyle(TableStyle([
         ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
@@ -3392,8 +3539,8 @@ def admin_invoice(campaign_id):
     story.append(HRFlowable(width="100%", thickness=1, color=DARK, spaceAfter=20))
 
     budget = float(d['budget_total'] or 0)
-    ops_fee = round(budget * 0.30, 2)
-    view_guarantee = round(budget * 0.70, 2)
+    ensure_fee_cols()
+    _fi = fee_for_campaign(d['campaign_id'])
 
     # Invoice meta
     invoice_no = f"INV-{d['campaign_id']}"
@@ -3407,13 +3554,27 @@ def admin_invoice(campaign_id):
 
     # Line items
     story.append(Paragraph('Services', ParagraphStyle('H2', fontSize=13, fontName='Helvetica-Bold', spaceAfter=10)))
-    items = [
-        ['Description', 'Details', 'Amount'],
-        ['Campaign Management (Ops Fee 30%)', f"{d['campaign_name']}", f"${ops_fee:,.2f}"],
-        [f'View Guarantee (70%) — {d["target_views"]:,} views', f'{str(d["start_date"])} → {str(d["expected_end_date"])}', f"${view_guarantee:,.2f}"],
-        ['', '', ''],
-        ['TOTAL', '', f"${budget:,.2f}"],
-    ]
+    period = f'{str(d["start_date"])} → {str(d["expected_end_date"])}'
+    if _fi['mode'] == 'YES':
+        items = [
+            ['Description', 'Details', 'Amount'],
+            [f"Campaign Management (Ops Fee {_fi['percent']:g}%)", f"{d['campaign_name']}", f"${_fi['fee_amount']:,.2f}"],
+            [f"View Guarantee ({_fi['guarantee_percent']:g}%) — {d['target_views']:,} views", period, f"${_fi['guarantee_amount']:,.2f}"],
+        ]
+    else:
+        items = [
+            ['Description', 'Details', 'Amount'],
+            [f"Campaign budget — {d['target_views']:,} views", f"{d['campaign_name']}  |  {period}", f"${budget:,.2f}"],
+            [Paragraph(_fi['text'], ParagraphStyle('FeeNote', fontSize=9, textColor=MUTED)), '', ''],
+        ]
+    items.append(['', '', ''])
+    items.append(['TOTAL', '', f"${budget:,.2f}"])
+    if _fi['amount_paid'] is not None:
+        items.append(['Amount paid by client', '', f"${_fi['amount_paid']:,.2f}"])
+    if _fi['amount_received'] is not None:
+        if _fi['amount_paid'] is not None:
+            items.append(['Payment processing fees', '', f"-${max(0.0, _fi['amount_paid'] - _fi['amount_received']):,.2f}"])
+        items.append(['Amount received', '', f"${_fi['amount_received']:,.2f}"])
     t = Table(items, colWidths=[90*mm, 60*mm, 30*mm])
     t.setStyle(TableStyle([
         ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),

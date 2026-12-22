@@ -647,8 +647,9 @@ function renderDashboard(d){
     const cv=d.current_views||0,tv=d.target_views||1;
     const pct=Math.min(Math.round((cv/tv)*100),100);
     const budget=Number(d.budget_total||0);
-    const opsFee=Math.round(budget*0.30);
-    const viewBudget=budget-opsFee;
+    const fee=d.fee||{mode:'NO',text:'No details provided by admin.'};
+    const opsFee=fee.mode==='YES'?Number(fee.fee_amount):0;
+    const viewBudget=fee.mode==='YES'?Number(fee.guarantee_amount):budget;
     const cs=getCampaignStatus(d);
     const elapsed=daysElapsed(d.start_date);
     const isCompleted=cs==='COMPLETED';
@@ -798,10 +799,10 @@ function renderDashboard(d){
             <div class="glass">
                 <div class="section-title">Budget Transparency</div>
                 <div class="info-row"><span class="info-key">Total Budget</span><span class="info-val">$${budget.toLocaleString()}</span></div>
-                <div class="budget-breakdown">
-                    <div class="budget-part"><div class="budget-part-label">Ops Fee (30%)</div><div class="budget-part-val" style="color:#fff;">$${opsFee.toLocaleString()}</div><div class="budget-part-sub">Non-refundable</div></div>
-                    <div class="budget-part"><div class="budget-part-label">View Guarantee (70%)</div><div class="budget-part-val" style="color:#00cc6a;">$${viewBudget.toLocaleString()}</div><div class="budget-part-sub">Refundable if undelivered</div></div>
-                </div>
+                ${fee.mode==='YES' ? `<div class="budget-breakdown">
+                    <div class="budget-part"><div class="budget-part-label">Ops Fee (${fee.percent}%)</div><div class="budget-part-val" style="color:#fff;">$${opsFee.toLocaleString()}</div><div class="budget-part-sub">Non-refundable</div></div>
+                    <div class="budget-part"><div class="budget-part-label">View Guarantee (${fee.guarantee_percent}%)</div><div class="budget-part-val" style="color:#00cc6a;">$${viewBudget.toLocaleString()}</div><div class="budget-part-sub">Refundable if undelivered</div></div>
+                </div>` : `<div class="info-row"><span class="info-key">Management Fee</span><span class="info-val" style="font-weight:500;max-width:65%;text-align:right;">${esc(fee.text)}</span></div>`}
                 <div class="info-row" style="margin-top:12px;"><span class="info-key">Views Delivered</span><span class="info-val">${Number(cv).toLocaleString()}</span></div>
                 <div class="info-row"><span class="info-key">Views Remaining</span><span class="info-val">${Math.max(0,tv-cv).toLocaleString()}</span></div>
             </div>
@@ -854,8 +855,9 @@ async function openCampaignAnalyticsModal(){
             <div id="accNoGraph" style="display:none;text-align:center;padding:20px;color:#555;font-size:13px;">No history data yet.</div>
         </div>
         <div class="info-row"><span class="info-key">Budget</span><span class="info-val">$${budget.toLocaleString()}</span></div>
-        <div class="info-row"><span class="info-key">Ops Fee (30%)</span><span class="info-val" style="color:#fff;">$${Math.round(budget*0.30).toLocaleString()}</span></div>
-        <div class="info-row"><span class="info-key">View Guarantee (70%)</span><span class="info-val" style="color:#00cc6a;">$${Math.round(budget*0.70).toLocaleString()}</span></div>
+        ${(d.fee&&d.fee.mode==='YES') ? `<div class="info-row"><span class="info-key">Ops Fee (${d.fee.percent}%)</span><span class="info-val" style="color:#fff;">$${Number(d.fee.fee_amount).toLocaleString()}</span></div>
+        <div class="info-row"><span class="info-key">View Guarantee (${d.fee.guarantee_percent}%)</span><span class="info-val" style="color:#00cc6a;">$${Number(d.fee.guarantee_amount).toLocaleString()}</span></div>`
+        : `<div class="info-row"><span class="info-key">Management Fee</span><span class="info-val" style="font-weight:500;max-width:65%;text-align:right;">${esc((d.fee&&d.fee.text)||'No details provided by admin.')}</span></div>`}
         <div class="info-row"><span class="info-key">Status</span><span class="info-val">${cs}</span></div>
         <div class="info-row"><span class="info-key">Start Date</span><span class="info-val">${esc(d.start_date||'—')}</span></div>
         <div class="info-row" style="border-bottom:none;"><span class="info-key">End Date</span><span class="info-val">${esc(d.expected_end_date||'---')}</span></div>

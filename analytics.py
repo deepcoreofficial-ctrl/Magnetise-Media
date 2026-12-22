@@ -629,9 +629,12 @@ def register(app, mysql, bot_secret, resync=None):
                         (decision, reason or None, who, url))
             cur.execute("UPDATE clips SET status=%s, reject_reason=%s, reviewed_by=%s WHERE url=%s",
                         (decision, reason or None, who, url))
-            cur.execute("SELECT DISTINCT campaign_id FROM top_clips WHERE url=%s UNION SELECT DISTINCT campaign_id FROM clips WHERE url=%s",
-                        (url, url))
-            cids = [r["campaign_id"] for r in cur.fetchall() if r.get("campaign_id")]
+            cids = []
+            for tbl in ("top_clips", "clips"):          # separate queries: the two tables use different collations
+                cur.execute(f"SELECT DISTINCT campaign_id FROM {tbl} WHERE url=%s", (url,))
+                for r in cur.fetchall():
+                    if r.get("campaign_id") and r["campaign_id"] not in cids:
+                        cids.append(r["campaign_id"])
             for cid in cids:
                 if resync:
                     resync(cur, cid)

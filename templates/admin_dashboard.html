@@ -876,9 +876,25 @@
         <div id="campaignForm">
             <div class="field"><label>Campaign Name</label><input type="text" id="campaignName" placeholder="e.g. Product Launch Q1" oninput="autoCampaignSlug()"/></div>
             <div class="field-row">
-                <div class="field"><label>Budget ($)</label><input type="number" id="campaignBudget" placeholder="1000"/></div>
+                <div class="field"><label>Budget ($)</label><input type="number" id="campaignBudget" placeholder="1000" oninput="feePreview('c')"/></div>
                 <div class="field"><label>Target Views</label><input type="number" id="campaignViews" placeholder="300000"/></div>
             </div>
+        <div class="pw-section" style="margin-bottom:14px;">
+            <div class="pw-section-title">Management fee</div>
+            <div class="field"><label>Does Magnetise Media take a management fee?</label>
+                <select id="cFeeMode" onchange="feeToggle('c')">
+                    <option value="YES">Yes</option><option value="NO">No</option><option value="TRIAL">Trial</option>
+                </select></div>
+            <div class="field" id="cFeePctWrap"><label>Fee percentage (%) <span style="color:#aaa;font-size:11px;">(amount is worked out from the budget above)</span></label>
+                <input type="number" id="cFeePct" step="0.1" min="0" max="100" placeholder="30" oninput="feePreview('c')"/>
+                <div id="cFeePreview" style="font-size:12px;color:#aaa;margin-top:6px;"></div></div>
+            <div class="field" id="cFeeTextWrap" style="display:none;"><label>Text shown to the client <span style="color:#aaa;font-size:11px;">(you can edit it)</span></label>
+                <textarea id="cFeeText" rows="2" style="width:100%;"></textarea></div>
+            <div class="field-row">
+                <div class="field"><label>Amount paid by client ($)</label><input type="number" id="cPaid" step="0.01" placeholder="300"/></div>
+                <div class="field"><label>Amount received after fees ($)</label><input type="number" id="cRecv" step="0.01" placeholder="289"/></div>
+            </div>
+        </div>
             <div class="field-row">
                 <div class="field"><label>Start Date</label><input type="date" id="campaignStart"/></div>
                 <div class="field"><label>End Date</label><input type="date" id="campaignEnd"/></div>
@@ -1106,12 +1122,29 @@
         <div class="modal-client-info" id="editCampaignInfo"></div>
         <div class="field"><label>Campaign Name</label><input type="text" id="editName"/></div>
         <div class="field-row">
-            <div class="field"><label>Budget ($)</label><input type="number" id="editBudget"/></div>
+            <div class="field"><label>Budget ($)</label><input type="number" id="editBudget" oninput="feePreview('e')"/></div>
             <div class="field"><label>Target Views</label><input type="number" id="editTarget"/></div>
         </div>
         <div class="field-row">
             <div class="field"><label>Current Views</label><input type="number" id="editViews"/></div>
             <div class="field"><label>CPM ($ / 1k)</label><input type="number" id="editCpm" step="0.01"/></div>
+        </div>
+
+        <div class="pw-section" style="margin-bottom:14px;">
+            <div class="pw-section-title">Management fee</div>
+            <div class="field"><label>Does Magnetise Media take a management fee?</label>
+                <select id="eFeeMode" onchange="feeToggle('e')">
+                    <option value="YES">Yes</option><option value="NO">No</option><option value="TRIAL">Trial</option>
+                </select></div>
+            <div class="field" id="eFeePctWrap"><label>Fee percentage (%) <span style="color:#aaa;font-size:11px;">(amount is worked out from the budget above)</span></label>
+                <input type="number" id="eFeePct" step="0.1" min="0" max="100" placeholder="30" oninput="feePreview('e')"/>
+                <div id="eFeePreview" style="font-size:12px;color:#aaa;margin-top:6px;"></div></div>
+            <div class="field" id="eFeeTextWrap" style="display:none;"><label>Text shown to the client <span style="color:#aaa;font-size:11px;">(you can edit it)</span></label>
+                <textarea id="eFeeText" rows="2" style="width:100%;"></textarea></div>
+            <div class="field-row">
+                <div class="field"><label>Amount paid by client ($)</label><input type="number" id="ePaid" step="0.01" placeholder="300"/></div>
+                <div class="field"><label>Amount received after fees ($)</label><input type="number" id="eRecv" step="0.01" placeholder="289"/></div>
+            </div>
         </div>
         <p style="color:var(--muted);font-size:11px;margin:-8px 0 14px;">Changing current views adds a point to the client's history graph and may trigger a milestone email.</p>
         <div class="field-row">
@@ -1873,6 +1906,7 @@ function openCampaignModal(userId, name, email) {
     document.getElementById('campaignSuccess').style.display = 'none';
     document.getElementById('campaignName').value = '';
     document.getElementById('campaignBudget').value = '';
+    feeFill('c', {mode:'YES', percent:30});
     document.getElementById('campaignViews').value = '';
     document.getElementById('customPw').value = '';
     document.getElementById('campaignMsgBox').style.display = 'none';
@@ -1894,7 +1928,7 @@ async function submitCampaign() {
     document.getElementById('createCampaignBtn').disabled = true;
     document.getElementById('createCampaignBtn').textContent = 'Creating...';
     try {
-        const res = await fetch('/api/admin/create-campaign', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({client_email:currentClient.email,campaign_name:name,budget_total:parseFloat(budget),target_views:parseInt(views),start_date:start,expected_end_date:end,password}) });
+        const res = await fetch('/api/admin/create-campaign', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({client_email:currentClient.email,campaign_name:name,budget_total:parseFloat(budget),...feeBody('c'),target_views:parseInt(views),start_date:start,expected_end_date:end,password}) });
         const data = await res.json();
         if (data.success) {
             lastCampaignData = {...data, password, client_email:currentClient.email, client_name:currentClient.name, campaign_name:name};
@@ -2169,6 +2203,44 @@ function aResetPw(uid){ openResetPw(C(uid)); }
 function aViewAs(uid){ impersonateClient(C(uid)); }
 function aDetails(uid){ openDetails(C(uid)); }
 
+
+// ---- Management fee helpers (create + edit use the same block, prefix c / e) ----
+const FEE_TEXT = {NO:'No details provided by admin.', TRIAL:'This is a trial budget, so no management fee is taken by Magnetise Media.'};
+function feeToggle(p, keepText){
+    const mode = document.getElementById(p+'FeeMode').value;
+    document.getElementById(p+'FeePctWrap').style.display = mode==='YES' ? '' : 'none';
+    document.getElementById(p+'FeeTextWrap').style.display = mode==='YES' ? 'none' : '';
+    if(mode!=='YES' && !keepText) document.getElementById(p+'FeeText').value = FEE_TEXT[mode];
+    feePreview(p);
+}
+function feePreview(p){
+    const el = document.getElementById(p+'FeePreview'); if(!el) return;
+    const budget = Number(document.getElementById(p==='c'?'campaignBudget':'editBudget').value||0);
+    const pct = Number(document.getElementById(p+'FeePct').value);
+    if(document.getElementById(p+'FeeMode').value!=='YES' || !budget || !pct && pct!==0){ el.textContent=''; return; }
+    const fee = Math.round(budget*pct)/100;
+    el.textContent = `Management fee $${fee.toLocaleString()}  |  View guarantee ${(100-pct)}% = $${(budget-fee).toLocaleString()}`;
+}
+function feeBody(p){
+    const mode = document.getElementById(p+'FeeMode').value;
+    return {
+        fee_mode: mode,
+        fee_percent: mode==='YES' ? document.getElementById(p+'FeePct').value : '',
+        fee_text: mode!=='YES' ? document.getElementById(p+'FeeText').value.trim() : '',
+        amount_paid: document.getElementById(p+'Paid').value,
+        amount_received: document.getElementById(p+'Recv').value
+    };
+}
+function feeFill(p, f){
+    f = f || {mode:'NO'};
+    document.getElementById(p+'FeeMode').value = f.mode || 'NO';
+    document.getElementById(p+'FeePct').value = f.percent ?? '';
+    document.getElementById(p+'FeeText').value = (f.mode!=='YES') ? (f.text || FEE_TEXT[f.mode||'NO']) : '';
+    document.getElementById(p+'Paid').value = f.amount_paid ?? '';
+    document.getElementById(p+'Recv').value = f.amount_received ?? '';
+    feeToggle(p, true);
+}
+
 // ---- Edit Campaign: override every field the client dashboard shows ----
 let _editCampaignId = null;
 function openEditCampaign(c){
@@ -2183,6 +2255,7 @@ function openEditCampaign(c){
     document.getElementById('editStart').value  = (c.start_date || '').slice(0,10);
     document.getElementById('editEnd').value    = (c.expected_end_date || '').slice(0,10);
     document.getElementById('editStatus').value = (c.campaign_status || 'ACTIVE').toUpperCase() === 'COMPLETED' ? 'COMPLETED' : 'ACTIVE';
+    feeFill('e', c.fee);
     document.getElementById('editCampaignMsg').style.display = 'none';
     document.getElementById('editCampaignModal').classList.add('open');
 }
@@ -2192,6 +2265,7 @@ async function submitEditCampaign(){
         campaign_id: _editCampaignId,
         campaign_name: document.getElementById('editName').value.trim(),
         budget_total: document.getElementById('editBudget').value,
+        ...feeBody('e'),
         target_views: document.getElementById('editTarget').value,
         current_views: document.getElementById('editViews').value,
         cpm_rate: document.getElementById('editCpm').value,
@@ -2240,7 +2314,7 @@ function openDetails(c){
     const cv = Number(c.current_views||0), tv = Number(c.target_views||0);
     const pct = tv ? Math.min(Math.round((cv/tv)*100),100) : 0;
     const budget = Number(c.budget_total||0);
-    const ops = Math.round(budget*0.30), guarantee = budget - ops;
+    const fee = c.fee || {mode:'NO', text:'No details provided by admin.'};
     const cpm = c.cpm_rate ? '$'+Number(c.cpm_rate).toFixed(2) : 'Not set';
     const sm = {ACTIVE:['status-active','Active'],PENDING:['status-pending','Pending'],REJECTED:['status-rejected','Rejected'],COMPLETED:['status-completed','Completed']}[(c.account_status||'').toUpperCase()] || ['status-pending', c.account_status||'—'];
     document.getElementById('detailsTitle').textContent = c.full_name || 'Client';
@@ -2257,8 +2331,13 @@ function openDetails(c){
             <div style="height:6px;background:rgba(255,255,255,0.1);border-radius:3px;overflow:hidden;margin:10px 0 14px;"><div style="height:100%;width:${pct}%;background:linear-gradient(90deg,#aaa,#fff);border-radius:3px;"></div></div>
             <div class="dv-row"><span>Progress</span><b>${pct}%</b></div>
             <div class="dv-row"><span>Total Budget</span><b>$${budget.toLocaleString()}</b></div>
-            <div class="dv-row"><span>Ops Fee (30%)</span><b style="color:#fff;">$${ops.toLocaleString()}</b></div>
-            <div class="dv-row"><span>View Guarantee (70%)</span><b style="color:#00cc6a;">$${guarantee.toLocaleString()}</b></div>
+            ${fee.mode==='YES' ? `
+            <div class="dv-row"><span>Management Fee (${fee.percent}%)</span><b style="color:#fff;">$${Number(fee.fee_amount).toLocaleString()}</b></div>
+            <div class="dv-row"><span>View Guarantee (${fee.guarantee_percent}%)</span><b style="color:#00cc6a;">$${Number(fee.guarantee_amount).toLocaleString()}</b></div>`
+            : `<div class="dv-row"><span>Management Fee</span><b style="max-width:60%;text-align:right;font-weight:500;">${esc(fee.text)}</b></div>`}
+            ${fee.amount_paid!=null ? `<div class="dv-row"><span>Amount paid by client</span><b>$${Number(fee.amount_paid).toLocaleString()}</b></div>` : ''}
+            ${fee.amount_received!=null ? `<div class="dv-row"><span>Amount received (after fees)</span><b style="color:#00cc6a;">$${Number(fee.amount_received).toLocaleString()}</b></div>` : ''}
+            ${(fee.amount_paid!=null && fee.amount_received!=null) ? `<div class="dv-row"><span>Payment fees</span><b>$${Math.max(0,fee.amount_paid-fee.amount_received).toLocaleString()}</b></div>` : ''}
             <div class="dv-row"><span>CPM (Cost / 1k)</span><b>${cpm}</b></div>
             <div class="dv-row"><span>Start</span><b>${esc((c.start_date||'—').slice(0,10))}</b></div>
             <div class="dv-row"><span>Expected End</span><b>${esc((c.expected_end_date||'—').slice(0,10))}</b></div>
