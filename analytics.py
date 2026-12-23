@@ -341,6 +341,7 @@ def register(app, mysql, bot_secret, resync=None):
     def names():
         cur = mysql.connection.cursor()
         m = {}
+        names.alias = {}
         try:
             cur.execute("SELECT campaign_id, campaign_name FROM campaigns")
             for r in cur.fetchall():
@@ -354,6 +355,8 @@ def register(app, mysql, bot_secret, resync=None):
                 m[r["slug"]] = nm or r["slug"]
                 if r["website_campaign_id"] and r["website_campaign_id"] not in m and nm:
                     m[r["website_campaign_id"]] = nm
+                if r["website_campaign_id"]:
+                    names.alias[r["website_campaign_id"]] = r["slug"]     # CX-id -> slug
         except Exception:
             pass
         cur.close()
@@ -429,13 +432,16 @@ def register(app, mysql, bot_secret, resync=None):
         for k in known:
             if k["url"]:
                 added[k["url"].strip()] = k["added_at"]
+        nm = names()
+        alias = getattr(names, "alias", {})
         for k in known:
             u = (k["url"] or "").strip()
             if not u or u in by or user:
                 continue
-            if campaign and (k["campaign_id"] or "") != campaign:
+            ck = alias.get(k["campaign_id"], k["campaign_id"])
+            if campaign and (ck or "") != campaign:
                 continue
-            by[u] = [{"url": u, "clip_id": None, "discord_id": None, "campaign": k["campaign_id"],
+            by[u] = [{"url": u, "clip_id": None, "discord_id": None, "campaign": ck,
                       "views": k["views"] or 0, "likes": 0, "comments": 0, "shares": 0,
                       "captured_at": k["added_at"] or _dt.datetime.now(), "_noshot": True,
                       "_who": k["clipper_name"]}]
@@ -474,7 +480,6 @@ def register(app, mysql, bot_secret, resync=None):
             pass
         cur.close()
 
-        nm = names()
         per_camp, per_user, user_ratio = {}, {}, {}
         for url, lst in by.items():
             r = lst[-1]
@@ -559,7 +564,10 @@ def register(app, mysql, bot_secret, resync=None):
             seen = {}
             for c in build(platform):
                 seen[c["campaign"]] = c["campaign_name"]
-            camps = [{"key": k, "name": v} for k, v in sorted(seen.items(), key=lambda x: str(x[1]))]
+            uniq = {}
+            for k, v in sorted(seen.items(), key=lambda x: str(x[1])):
+                uniq.setdefault(v, k)
+            camps = [{"key": k, "name": v} for v, k in uniq.items()]
             return jsonify({"success": True, "enabled": sorted(ENABLED), "campaigns": camps, "clips": clips})
         except Exception as e:
             return jsonify({"success": False, "message": str(e)}), 500
@@ -643,6 +651,52 @@ def register(app, mysql, bot_secret, resync=None):
             mysql.connection.commit()
             cur.close()
             return jsonify({"success": True, "status": decision, "reason": reason})
+        except Exception as e:
+            try: mysql.connection.rollback()
+            except Exception: pass
+            return jsonify({"success": False, "message": str(e)}), 500
+
+    @app.route("/api/bot/shame-purge", methods=["POST"])
+    def bot_shame_purge():
+        """Hall of Shame: reject every clip of a banned user on the website (matched by Discord id, connected
+        account names and clipper names), with reason 'Botting', and re-sync the campaign totals."""
+        if not bot_ok():
+            return jsonify({"success": False}), 401
+        d = request.get_json(silent=True) or {}
+        did = str(d.get("discord_id") or "")
+        names_ = [str(n).strip().lstrip("@").lower() for n in (d.get("names") or []) if str(n).strip()]
+        reason = (d.get("reason") or "Botting")[:300]
+        try:
+            ensure()
+            cur = mysql.connection.cursor()
+            urls = set()
+            if did.isdigit():
+                cur.execute("SELECT DISTINCT url FROM clip_metrics WHERE discord_id=%s", (int(did),))
+                urls |= {r["url"] for r in cur.fetchall()}
+            rows = []
+            for tbl in ("top_clips", "clips"):
+                try:
+                    cur.execute(f"SELECT url, campaign_id, clipper_name, account_username, status FROM {tbl}")
+                    rows += cur.fetchall()
+                except Exception:
+                    pass
+            hit = set()
+            for r in rows:
+                if (r.get("status") or "").lower() == "rejected":
+                    continue
+                if (r["url"] in urls) or ((r.get("account_username") or "").strip().lstrip("@").lower() in names_) \
+                        or ((r.get("clipper_name") or "").strip().lstrip("@").lower() in names_):
+                    hit.add((r["url"], r["campaign_id"]))
+            for tbl in ("top_clips", "clips"):
+                for url, cid in hit:
+                    cur.execute(f"UPDATE {tbl} SET status='rejected', reject_reason=%s, reviewed_by=%s WHERE url=%s AND campaign_id=%s",
+                                (reason, "Hall of Shame", url, cid))
+            if resync:
+                for cid in {c for _, c in hit if c}:
+                    resync(cur, cid)
+            mysql.connection.commit()
+            cur.close()
+            return jsonify({"success": True, "rejected": len(hit)})
         except Exception as e:
             try: mysql.connection.rollback()
             except Exception: pass
