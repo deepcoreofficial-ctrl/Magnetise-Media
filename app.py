@@ -34,11 +34,13 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip().strip("'\"")
 # you set up the custom domain in Render + DNS, set PUBLIC_URL=https://magnetise.media
 PUBLIC_URL = os.getenv("PUBLIC_URL", "https://magnetise-media.onrender.com").rstrip("/")
 
+
 limiter = Limiter(
     get_remote_address,
     app=app,
-    default_limits=["200 per day", "50 per hour"]
+    default_limits=["2000 per day", "300 per hour"]
 )
+
 
 # The Discord bot hits /api/bot/* on a schedule — it polls /api/bot/outbox every 60s
 # (= 60 req/hour, already over the 50/hour default cap) and pushes stats hourly. Those
