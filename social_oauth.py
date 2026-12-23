@@ -135,6 +135,10 @@ def register(app, mysql, limiter, bot_secret, public_url):
             UNIQUE KEY uq_plat_acc (platform, account_id),
             INDEX idx_discord (discord_id, platform)
         )""")
+        cur.execute("""CREATE TABLE IF NOT EXISTS oauth_blocklist (
+            platform VARCHAR(4) NOT NULL, account_id VARCHAR(64) NOT NULL, username VARCHAR(120) NULL,
+            reason VARCHAR(200) NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (platform, account_id))""")
         cur.execute("""CREATE TABLE IF NOT EXISTS oauth_state (
             state VARCHAR(64) PRIMARY KEY,
             discord_id BIGINT NOT NULL,
@@ -360,6 +364,10 @@ def register(app, mysql, limiter, bot_secret, public_url):
         followers = int((u.get("public_metrics") or {}).get("followers_count") or 0)
         expires = _now() + timedelta(seconds=int(tok.get("expires_in") or 7200))
         cur = mysql.connection.cursor()
+        cur.execute("SELECT 1 FROM oauth_blocklist WHERE platform='X' AND account_id=%s", (str(u["id"]),))
+        if cur.fetchone():
+            cur.close()
+            return page("Account blocked", "This X account has been blocked from Magnetise Media and cannot be connected.", False), 403
         cur.execute("SELECT discord_id FROM oauth_accounts WHERE platform='X' AND account_id=%s", (u["id"],))
         owner = cur.fetchone()
         if owner and int(owner["discord_id"]) != int(row["discord_id"]):
@@ -392,6 +400,21 @@ def register(app, mysql, limiter, bot_secret, public_url):
         d = request.get_json() or {}
         plat = (d.get("platform") or "X").upper()
         return jsonify({"success": True, "accounts": [_safe(a) for a in _accounts(int(d.get("discord_id")), plat)]})
+
+    @app.route("/api/bot/oauth/block", methods=["POST"])
+    def bot_oauth_block():
+        """Hall of Shame: permanently block an official-OAuth account id so nobody can connect it again."""
+        if not bot_ok():
+            return jsonify({"success": False}), 401
+        ensure_tables()
+        d = request.get_json() or {}
+        cur = mysql.connection.cursor()
+        cur.execute("REPLACE INTO oauth_blocklist (platform, account_id, username, reason) VALUES (%s,%s,%s,%s)",
+                    ((d.get("platform") or "X").upper(), str(d.get("account_id")), (d.get("username") or "")[:120],
+                     (d.get("reason") or "")[:200]))
+        mysql.connection.commit()
+        cur.close()
+        return jsonify({"success": True})
 
     @app.route("/api/bot/oauth/disconnect", methods=["POST"])
     def bot_oauth_disconnect():
@@ -578,6 +601,10 @@ def register(app, mysql, limiter, bot_secret, public_url):
         subs = int((c.get("statistics") or {}).get("subscriberCount") or 0)
         expires = _now() + timedelta(seconds=int(tok.get("expires_in") or 3600))
         cur = mysql.connection.cursor()
+        cur.execute("SELECT 1 FROM oauth_blocklist WHERE platform='YT' AND account_id=%s", (str(cid),))
+        if cur.fetchone():
+            cur.close()
+            return page("Account blocked", "This YouTube channel has been blocked from Magnetise Media and cannot be connected.", False), 403
         cur.execute("SELECT discord_id FROM oauth_accounts WHERE platform='YT' AND account_id=%s", (cid,))
         owner = cur.fetchone()
         if owner and int(owner["discord_id"]) != int(row["discord_id"]):

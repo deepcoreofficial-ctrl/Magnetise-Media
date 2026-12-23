@@ -1080,7 +1080,8 @@ def ensure_fee_cols():
                 "ALTER TABLE campaigns ADD COLUMN fee_percent DECIMAL(5,2) NULL",
                 "ALTER TABLE campaigns ADD COLUMN fee_text VARCHAR(300) NULL",
                 "ALTER TABLE campaigns ADD COLUMN amount_paid DECIMAL(12,2) NULL",
-                "ALTER TABLE campaigns ADD COLUMN amount_received DECIMAL(12,2) NULL"):
+                "ALTER TABLE campaigns ADD COLUMN amount_received DECIMAL(12,2) NULL",
+                "ALTER TABLE campaigns ADD COLUMN acc_access TINYINT NOT NULL DEFAULT 0"):
         try:
             cur.execute(ddl)
         except Exception as e:
@@ -1124,6 +1125,7 @@ def fee_info(row, admin=False):
     pay = {'amount_paid': row.get('amount_paid'), 'amount_received': row.get('amount_received')}
     for k, v in pay.items():
         pay[k] = float(v) if v is not None else None
+    out['acc_access'] = bool(row.get('acc_access'))
     out['amount_paid'] = pay['amount_paid']
     out['amount_received'] = pay['amount_received']
     return out
@@ -1135,7 +1137,7 @@ def attach_fee(cur, rows, admin=False, key='campaign_id'):
     ids = list({r.get(key) for r in rows if r and r.get(key)})
     info = {}
     if ids:
-        cur.execute("SELECT campaign_id, budget_total, fee_mode, fee_percent, fee_text, amount_paid, amount_received "
+        cur.execute("SELECT campaign_id, budget_total, fee_mode, fee_percent, fee_text, amount_paid, amount_received, acc_access "
                     "FROM campaigns WHERE campaign_id IN (" + ",".join(["%s"] * len(ids)) + ")", tuple(ids))
         for r in cur.fetchall():
             info[r['campaign_id']] = fee_info(r)
@@ -1176,6 +1178,8 @@ def save_fee_fields(cur, campaign_id, data):
     for k in ('amount_paid', 'amount_received'):
         if k in data:
             sets.append(f"{k}=%s"); vals.append(_num(data.get(k)))
+    if 'acc_access' in data:
+        sets.append("acc_access=%s"); vals.append(1 if str(data.get('acc_access')).lower() in ('1', 'true', 'yes') else 0)
     if sets:
         vals.append(campaign_id)
         cur.execute("UPDATE campaigns SET " + ", ".join(sets) + " WHERE campaign_id=%s", tuple(vals))
@@ -4293,6 +4297,12 @@ try:
     social_oauth.register(app, mysql, limiter, BOT_SECRET, PUBLIC_URL)
 except Exception as _e:
     print(f"social_oauth not loaded: {_e}")
+
+try:
+    import account_access
+    account_access.register(app, mysql, BOT_SECRET, notify, _admin_recipients, is_super)
+except Exception as _e:
+    print(f"account_access not loaded: {_e}")
 
 try:
     import analytics

@@ -894,6 +894,9 @@
                 <div class="field"><label>Amount paid by client ($)</label><input type="number" id="cPaid" step="0.01" placeholder="300"/></div>
                 <div class="field"><label>Amount received after fees ($)</label><input type="number" id="cRecv" step="0.01" placeholder="289"/></div>
             </div>
+            <div class="field"><label>Allow the client to log in to the posting accounts?</label>
+                <select id="cAccAccess"><option value="0">No</option><option value="1">Yes</option></select>
+                <div style="font-size:11px;color:#aaa;margin-top:6px;">If Yes, the client sees each account's login details on their Accounts page once you add them.</div></div>
         </div>
             <div class="field-row">
                 <div class="field"><label>Start Date</label><input type="date" id="campaignStart"/></div>
@@ -1145,6 +1148,9 @@
                 <div class="field"><label>Amount paid by client ($)</label><input type="number" id="ePaid" step="0.01" placeholder="300"/></div>
                 <div class="field"><label>Amount received after fees ($)</label><input type="number" id="eRecv" step="0.01" placeholder="289"/></div>
             </div>
+            <div class="field"><label>Allow the client to log in to the posting accounts?</label>
+                <select id="eAccAccess"><option value="0">No</option><option value="1">Yes</option></select>
+                <div style="font-size:11px;color:#aaa;margin-top:6px;">If Yes, the client sees each account's login details on their Accounts page once you add them.</div></div>
         </div>
         <p style="color:var(--muted);font-size:11px;margin:-8px 0 14px;">Changing current views adds a point to the client's history graph and may trigger a milestone email.</p>
         <div class="field-row">
@@ -2228,7 +2234,8 @@ function feeBody(p){
         fee_percent: mode==='YES' ? document.getElementById(p+'FeePct').value : '',
         fee_text: mode!=='YES' ? document.getElementById(p+'FeeText').value.trim() : '',
         amount_paid: document.getElementById(p+'Paid').value,
-        amount_received: document.getElementById(p+'Recv').value
+        amount_received: document.getElementById(p+'Recv').value,
+        acc_access: document.getElementById(p+'AccAccess').value
     };
 }
 function feeFill(p, f){
@@ -2238,6 +2245,7 @@ function feeFill(p, f){
     document.getElementById(p+'FeeText').value = (f.mode!=='YES') ? (f.text || FEE_TEXT[f.mode||'NO']) : '';
     document.getElementById(p+'Paid').value = f.amount_paid ?? '';
     document.getElementById(p+'Recv').value = f.amount_received ?? '';
+    document.getElementById(p+'AccAccess').value = f.acc_access ? '1' : '0';
     feeToggle(p, true);
 }
 
@@ -2523,6 +2531,54 @@ async function deleteClip(clipId) {
   await loadClipsList(currentClipsCampaignId);
 }
 
+
+// ---- Account access (client logs in to the posting accounts) ----
+const ACC_STATE_TXT = {NONE:'Not used yet', LOGGED_IN:'Client confirmed: logged in', NEEDS_CODE:'Client reports: verification required', REPLIED:'You replied to the client'};
+function accessPanel(id){
+    const acc = window._accAccess || {enabled:false}; if(!acc.enabled) return '';
+    const s = (acc.accounts||{})[id] || {has_password:false, state:'NONE'};
+    const lg = ((acc.log||{})[id]||[]).map(x=>`<div>${esc(x)}</div>`).join('');
+    const alert = s.state==='NEEDS_CODE' ? '<div style="background:rgba(255,176,32,.12);border:1px solid rgba(255,176,32,.4);padding:8px 10px;border-radius:8px;margin-bottom:8px;font-size:12px;">The client cannot log in because the platform is asking for verification. Ask the clipper for the code and reply below.</div>' : '';
+    const req = s.pw_requested && !s.has_password ? '<div style="background:rgba(90,169,255,.12);border:1px solid rgba(90,169,255,.4);padding:8px 10px;border-radius:8px;margin-bottom:8px;font-size:12px;">The client has requested the password for this account.</div>' : '';
+    return `<div style="border-top:1px solid var(--border);margin:6px 0 10px;padding-top:10px;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:#888;margin-bottom:6px;">Account access</div>${alert}${req}
+        <div style="font-size:12px;margin-bottom:8px;">Password: <b>${s.has_password?'Saved':'Not added'}</b> &nbsp;|&nbsp; Status: <b>${esc(ACC_STATE_TXT[s.state]||s.state)}</b></div>
+        <div class="field-row">
+            <div class="field"><label>Login ID (email / username)</label><input id="accLogin${id}" autocomplete="off"></div>
+            <div class="field"><label>Password</label><input id="accPass${id}" type="text" autocomplete="off" placeholder="${s.has_password?'Enter to replace':''}"></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <button class="btn-sm btn-view" onclick="accSet(${id})">${s.has_password?'Replace password':'Save password'}</button>
+            ${s.has_password?`<button class="btn-sm btn-view" onclick="accReveal(${id})">View password</button><button class="btn-sm btn-reject" onclick="accClear(${id})">Remove</button>`:''}
+        </div>
+        <div id="accShow${id}" style="font-size:12px;margin-bottom:8px;"></div>
+        <div class="field-row"><div class="field"><label>Reply to the client (code or message)</label><input id="accReply${id}" autocomplete="off"></div></div>
+        <div style="display:flex;justify-content:flex-end;"><button class="btn-sm btn-view" onclick="accReply(${id})">Send reply</button></div>
+        ${s.reply_text?`<div style="font-size:12px;color:#aaa;margin-top:6px;">Last reply: ${esc(s.reply_text)}</div>`:''}
+        ${lg?`<div style="font-size:11px;color:#777;margin-top:8px;">${lg}</div>`:''}
+    </div>`;
+}
+async function accPost(url, body){
+    const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d = await r.json().catch(()=>({success:false,message:'Request failed'}));
+    if(!d.success){ showToast(d.message||'Could not save.','error'); return null; }
+    return d;
+}
+async function accSet(id){
+    const login=document.getElementById('accLogin'+id).value.trim(), pw=document.getElementById('accPass'+id).value;
+    if(!login||!pw){ showToast('Enter both the login ID and the password.','error'); return; }
+    if(await accPost('/api/admin/access/set',{account_id:id,login_id:login,password:pw})){ showToast('Password saved.','success'); await loadClientAccounts(); }
+}
+async function accReveal(id){
+    const d = await accPost('/api/admin/access/reveal',{account_id:id}); if(!d) return;
+    document.getElementById('accShow'+id).innerHTML = `Login ID: <b>${esc(d.login_id)}</b> &nbsp; Password: <b>${esc(d.password)}</b>`;
+}
+async function accClear(id){ if(!confirm('Remove the saved password?'))return; if(await accPost('/api/admin/access/clear',{account_id:id})){ await loadClientAccounts(); } }
+async function accReply(id){
+    const t=document.getElementById('accReply'+id).value.trim(); if(!t){ showToast('Write the reply first.','error'); return; }
+    if(await accPost('/api/admin/access/reply',{account_id:id,text:t})){ showToast('Reply sent to the client.','success'); await loadClientAccounts(); }
+}
+
 // ---- Client social accounts ----
 let _accountsClientUserId = null;
 async function openClientAccounts(userId){
@@ -2546,6 +2602,10 @@ async function loadClientAccounts(){
         document.getElementById('clientAccountsClient').innerHTML=
             `<p>Client: <strong>${esc(data.client.full_name||'')}</strong></p><p>Email: <strong>${esc(data.client.email||'')}</strong></p>`;
         const accounts=data.accounts||[];
+        let acc={enabled:false,accounts:{},log:{}};
+        try{const ar=await fetch('/api/admin/access/client/'+encodeURIComponent(_accountsClientUserId));const aj=await ar.json();if(aj.success)acc=aj;}catch(e){}
+        window._accAccess=acc;
+        document.getElementById('newAccessFields').style.display=acc.enabled?'':'none';
         if(!accounts.length){list.innerHTML='<div class="shell-empty"><p>No accounts added for this client yet.</p></div>';return;}
         list.innerHTML=accounts.map(a=>`
             <div style="border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:10px;">
@@ -2558,6 +2618,7 @@ async function loadClientAccounts(){
                     <div class="field"><label>Account username</label><input id="accUsername${a.id}" value="${esc(a.account_username)}"></div>
                     <div class="field"><label>Clipper Discord username</label><input id="accDiscord${a.id}" value="${esc(a.discord_username)}"></div>
                 </div>
+                ${accessPanel(a.id)}
                 <div style="display:flex;gap:8px;justify-content:flex-end;">
                     <button class="btn-sm btn-view" onclick="saveClientAccount(${a.id})">Save</button>
                     <button class="btn-sm btn-reject" onclick="deleteClientAccount(${a.id})">Delete</button>
@@ -2566,6 +2627,7 @@ async function loadClientAccounts(){
     }catch(e){list.innerHTML='<p style="color:#ff8080;">Connection error loading accounts.</p>';}
 }
 async function createClientAccount(){
+    const nl=(document.getElementById('newAccLogin')||{}).value||'', np=(document.getElementById('newAccPass')||{}).value||'';
     const payload={
         user_id:_accountsClientUserId,
         platform:document.getElementById('newAccountPlatform').value,
@@ -2579,6 +2641,8 @@ async function createClientAccount(){
         if(!res.ok||!data.success){showToast(data.message||'Could not add account.','error');return;}
         document.getElementById('newAccountUsername').value='';
         document.getElementById('newAccountDiscord').value='';
+        if(nl.trim()&&np&&data.id){await accPost('/api/admin/access/set',{account_id:data.id,login_id:nl.trim(),password:np});}
+        if(document.getElementById('newAccLogin')){document.getElementById('newAccLogin').value='';document.getElementById('newAccPass').value='';}
         showToast('Account added.','success');await loadClientAccounts();
     }catch(e){showToast('Connection error.','error');}
 }
@@ -2725,6 +2789,12 @@ async function deleteClientAccount(id){
                 <div class="field"><label>Account username</label><input id="newAccountUsername" placeholder="@accountname"></div>
                 <div class="field"><label>Clipper Discord username</label><input id="newAccountDiscord" placeholder="Discord username"></div>
             </div>
+                <div id="newAccessFields" style="display:none;">
+                    <div class="field-row">
+                        <div class="field"><label>Login ID (optional)</label><input id="newAccLogin" autocomplete="off" placeholder="Email or username"></div>
+                        <div class="field"><label>Password (optional)</label><input id="newAccPass" autocomplete="off" placeholder="Provided by the clipper"></div>
+                    </div>
+                </div>
             <button class="btn-modal-primary" onclick="createClientAccount()">Add Account</button>
         </div>
         <div style="font-weight:700;color:#fff;margin-bottom:10px;">Assigned accounts</div>

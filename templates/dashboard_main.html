@@ -1121,6 +1121,61 @@ async function loadLeaderboard(){
 }
 
 
+
+// ---- Account access: log in to the posting accounts ----
+function accessBlock(id){
+    const acc=window._acc||{enabled:false}; if(!acc.enabled) return '';
+    const s=(acc.accounts||{})[id]||{has_password:false,state:'NONE'};
+    let inner='';
+    if(!s.has_password){
+        inner = s.pw_requested
+          ? '<div style="font-size:12px;color:#aaa;">Password requested. Our team has been notified and will add the login details shortly.</div>'
+          : `<button class="btn-primary" type="button" onclick="accAction(${id},'request_password',this)">Request password</button>`;
+    } else {
+        inner = `<button class="btn-primary" type="button" onclick="accReveal(${id},this)">See password</button><div id="accCred${id}" style="margin-top:10px;"></div><div id="accState${id}" style="margin-top:8px;">${accStateHtml(id,s)}</div>`;
+    }
+    return `<div style="border-top:1px solid rgba(255,255,255,.1);margin-top:14px;padding-top:12px;"><div style="font-size:11px;color:#777;text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;">Account access</div>${inner}</div>`;
+}
+function accStateHtml(id,s){
+    if(s.state==='LOGGED_IN') return '<div style="font-size:12px;color:#00cc6a;">Login confirmed.</div>';
+    if(s.state==='NEEDS_CODE') return '<div style="font-size:12px;color:#ffb020;">Verification requested. Our team has been notified and will reply here with the code or instructions. This page updates automatically.</div>';
+    if(s.state==='REPLIED') return `<div style="font-size:12px;border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:9px 11px;"><div style="color:#888;font-size:11px;margin-bottom:4px;">Reply from our team</div><div style="color:#fff;font-weight:600;overflow-wrap:anywhere;">${esc(s.reply_text)}</div><div style="margin-top:8px;"><button class="btn-primary" type="button" onclick="accAction(${id},'logged_in',this)">I am logged in</button> <button class="btn-primary" type="button" onclick="accAction(${id},'needs_code',this)">Login failed, need another code</button></div></div>`;
+    return '';
+}
+async function accReveal(id,btn){
+    const box=document.getElementById('accCred'+id); if(!box) return;
+    if(box.dataset.open==='1'){ box.innerHTML=''; box.dataset.open='0'; btn.textContent='See password'; return; }
+    btn.disabled=true;
+    try{
+        const r=await fetch('/api/dashboard/access/reveal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({account_id:id})});
+        const d=await r.json();
+        if(!d.success){ box.innerHTML='<div style="color:#ff8888;font-size:12px;">'+esc(d.message||'Not available')+'</div>'; return; }
+        box.dataset.open='1'; btn.textContent='Hide password';
+        box.innerHTML=`<div style="font-size:12px;border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:10px 12px;"><div style="color:#888;">Login ID</div><div style="color:#fff;font-weight:600;overflow-wrap:anywhere;">${esc(d.login_id)}</div><div style="color:#888;margin-top:8px;">Password</div><div style="color:#fff;font-weight:600;overflow-wrap:anywhere;">${esc(d.password)}</div>
+        <div style="margin-top:10px;font-size:11px;color:#888;">Log in with these details, then tell us how it went.</div>
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;"><button class="btn-primary" type="button" onclick="accAction(${id},'logged_in',this)">I am logged in</button><button class="btn-primary" type="button" onclick="accAction(${id},'needs_code',this)">Login failed, verification required</button></div></div>`;
+    }catch(e){ box.innerHTML='<div style="color:#ff8888;font-size:12px;">Connection error.</div>'; }
+    finally{ btn.disabled=false; }
+}
+async function accAction(id,action,btn){
+    btn.disabled=true;
+    try{
+        const r=await fetch('/api/dashboard/access/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({account_id:id,action})});
+        const d=await r.json();
+        if(!d.success){ alert(d.message||'Could not update.'); btn.disabled=false; return; }
+        await loadAccountsPage();
+    }catch(e){ alert('Connection error.'); btn.disabled=false; }
+}
+// while a verification request is open, check for the admin's reply every 15 seconds
+setInterval(async()=>{
+    const acc=window._acc; if(!acc||!acc.enabled) return;
+    if(!Object.values(acc.accounts||{}).some(s=>s.state==='NEEDS_CODE')) return;
+    try{
+        const aj=await (await fetch('/api/dashboard/access')).json();
+        if(aj.success && Object.values(aj.accounts||{}).some(s=>s.state==='REPLIED')){ window._acc=aj; if(document.getElementById('accountsContent')) loadAccountsPage(); }
+    }catch(e){}
+},15000);
+
 // ---- Client-managed social accounts ----
 async function loadAccountsPage(){
     const el=document.getElementById('accountsContent');if(!el)return;
@@ -1131,6 +1186,9 @@ async function loadAccountsPage(){
         if(!res.ok||!data.success){el.innerHTML='<div class="no-clips">Could not load your assigned accounts.</div>';return;}
         const accounts=data.accounts||[];
         if(!accounts.length){el.innerHTML='<div class="glass"><div class="no-clips">No social accounts have been added to your dashboard yet.</div></div>';return;}
+        let acc={enabled:false,accounts:{}};
+        try{const ar=await fetch('/api/dashboard/access');const aj=await ar.json();if(aj.success)acc=aj;}catch(e){}
+        window._acc=acc;
         el.innerHTML=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;">`+
         accounts.map(a=>`
             <div class="glass" style="padding:20px;">
@@ -1146,6 +1204,7 @@ async function loadAccountsPage(){
                     ${a.profile_url?`<a class="btn-primary" href="${esc(a.profile_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">View Page ↗</a>`:`<span class="btn-primary" style="opacity:.45;cursor:not-allowed;">Profile link unavailable</span>`}
                     <button class="btn-primary" type="button" onclick="loadAccountSubmittedClips(${Number(a.id)},this)">View Submitted Clips</button>
                 </div>
+                ${accessBlock(Number(a.id))}
                 <div id="accountClips${Number(a.id)}" style="margin-top:12px;"></div>
             </div>`).join('')+`</div>`;
     }catch(e){el.innerHTML='<div class="no-clips">Connection error while loading accounts.</div>';}
