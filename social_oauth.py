@@ -739,3 +739,12 @@ def register(app, mysql, limiter, bot_secret, public_url):
             ensure_tables()
     except Exception as e:
         print(f"social_oauth tables init skipped: {e}")
+
+    # TEMPORARY demo page for the Google verification video. Delete yt_demo.py to remove it (a missing file is ignored).
+    try:
+        import yt_demo
+        yt_demo.register(app, bot_secret)
+    except ImportError:
+        pass
+    except Exception as e:
+        print(f"yt_demo skipped: {e}")
