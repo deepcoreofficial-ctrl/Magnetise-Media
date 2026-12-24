@@ -240,6 +240,36 @@ def register(app, mysql, bot_secret, resync=None):
         cur.close()
         _READY = True
 
+    # ------------------------------------------------------------ bot asks for a campaign's website numbers
+    @app.route("/api/bot/campaign-web-info", methods=["POST"])
+    def bot_campaign_web_info():
+        """CPM and working budget the CLIENT sees for a Discord campaign (budget = after management fee)."""
+        if not bot_ok():
+            return jsonify({"success": False, "message": "Unauthorized"}), 401
+        slug = ((request.get_json(silent=True) or {}).get("campaign_slug") or "").strip()
+        try:
+            cur = mysql.connection.cursor()
+            cur.execute("SELECT website_campaign_id FROM discord_campaigns WHERE slug=%s AND sync_status='approved'", (slug,))
+            m = cur.fetchone()
+            if not m or not m.get("website_campaign_id"):
+                cur.close()
+                return jsonify({"success": True, "linked": False})
+            cur.execute("SELECT campaign_id, budget_total, cpm_rate, target_views, fee_mode, fee_percent "
+                        "FROM campaigns WHERE campaign_id=%s", (m["website_campaign_id"],))
+            c = cur.fetchone()
+            cur.close()
+            if not c:
+                return jsonify({"success": True, "linked": False})
+            total = float(c.get("budget_total") or 0)
+            work = total
+            if (c.get("fee_mode") or "").upper() == "YES" and c.get("fee_percent") is not None:
+                work = round(total * (100.0 - float(c["fee_percent"])) / 100.0, 2)
+            return jsonify({"success": True, "linked": True, "campaign_id": c["campaign_id"],
+                            "cpm": float(c.get("cpm_rate") or 0), "budget_total": total, "budget_working": work,
+                            "target_views": int(c.get("target_views") or 0)})
+        except Exception as e:
+            return jsonify({"success": False, "message": str(e)[:160]}), 500
+
     # ------------------------------------------------------------ bot -> snapshots
     @app.route("/api/bot/metrics", methods=["POST"])
     def bot_metrics():

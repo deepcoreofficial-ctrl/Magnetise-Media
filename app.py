@@ -34,13 +34,11 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip().strip("'\"")
 # you set up the custom domain in Render + DNS, set PUBLIC_URL=https://magnetise.media
 PUBLIC_URL = os.getenv("PUBLIC_URL", "https://magnetise-media.onrender.com").rstrip("/")
 
-
 limiter = Limiter(
     get_remote_address,
     app=app,
-    default_limits=["2000 per day", "300 per hour"]
+    default_limits=["2000 per day", "2000 per hour"]
 )
-
 
 # The Discord bot hits /api/bot/* on a schedule — it polls /api/bot/outbox every 60s
 # (= 60 req/hour, already over the 50/hour default cap) and pushes stats hourly. Those
@@ -2499,6 +2497,27 @@ def bot_submit_clip():
         if not cur.fetchone():
             cur.close()
             return jsonify({'success': False, 'message': 'Campaign not found'}), 404
+
+        # Same clip sent again (e.g. the bot's "send existing clips" backfill): update it instead of duplicating
+        if url:
+            cur.execute("SELECT id FROM clips WHERE campaign_id=%s AND url=%s LIMIT 1", (campaign_id, url))
+            _dup = cur.fetchone()
+            if _dup:
+                cur.execute("UPDATE clips SET views=%s, status=%s WHERE campaign_id=%s AND url=%s",
+                            (views, status, campaign_id, url))
+                cur.execute("SELECT id FROM top_clips WHERE campaign_id=%s AND url=%s LIMIT 1", (campaign_id, url))
+                if cur.fetchone():
+                    cur.execute("UPDATE top_clips SET views=%s, status=%s WHERE campaign_id=%s AND url=%s",
+                                (views, status, campaign_id, url))
+                else:
+                    cur.execute("""
+                        INSERT INTO top_clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status, account_username)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                    """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status, account_username))
+                total_views = resync_campaign_views(cur, campaign_id)
+                mysql.connection.commit()
+                cur.close()
+                return jsonify({'success': True, 'total_views': total_views, 'duplicate': True})
 
         # Insert clip into both tables with its moderation status
         cur.execute("""

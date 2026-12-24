@@ -406,6 +406,19 @@ def register(app, mysql, limiter, bot_secret, public_url):
         plat = (d.get("platform") or "X").upper()
         return jsonify({"success": True, "accounts": [_safe(a) for a in _accounts(int(d.get("discord_id")), plat)]})
 
+    @app.route("/api/bot/oauth/list", methods=["POST"])
+    def bot_oauth_list():
+        """Admin overview for the bot: every connected account of one platform (no tokens)."""
+        if not bot_ok():
+            return jsonify({"success": False}), 401
+        ensure_tables()
+        plat = ((request.get_json() or {}).get("platform") or "YT").upper()
+        cur = mysql.connection.cursor()
+        cur.execute("SELECT * FROM oauth_accounts WHERE platform=%s ORDER BY connected_at DESC LIMIT 500", (plat,))
+        rows = cur.fetchall()
+        cur.close()
+        return jsonify({"success": True, "accounts": [dict(_safe(a), discord_id=str(a["discord_id"])) for a in rows]})
+
     @app.route("/api/bot/oauth/block", methods=["POST"])
     def bot_oauth_block():
         """Hall of Shame: permanently block an official-OAuth account id so nobody can connect it again."""

@@ -1326,7 +1326,8 @@ async function submitAppeal(){
 async function renderAnalytics(d){
     const cv=d.current_views||0,tv=d.target_views||1,pct=Math.min(Math.round((cv/tv)*100),100);
     const cpm=d.cpm_rate?Number(d.cpm_rate).toFixed(2):'—';
-    const budget=Number(d.budget_total||0);
+    const _fee=d.fee||{mode:'NO'};
+    const budget=(_fee.mode==='YES'&&_fee.guarantee_amount!=null)?Number(_fee.guarantee_amount):Number(d.budget_total||0);
     const cs=getCampaignStatus(d);
     if(cs==='COMPLETED'){
 
