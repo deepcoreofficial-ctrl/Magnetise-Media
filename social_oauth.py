@@ -355,6 +355,11 @@ def register(app, mysql, limiter, bot_secret, public_url):
         if st != 200 or not tok.get("access_token"):
             return page("Not connected", "X did not accept the authorization. Please try again.", False), 400
         at, rt = tok["access_token"], tok.get("refresh_token") or ""
+        _gx = set((tok.get("scope") or "").replace(",", " ").split())
+        if _gx and not set(X_SCOPES.split()).issubset(_gx):
+            return page("Permissions missing",
+                        "All requested permissions are required to connect your X account. "
+                        "Go back to Discord, press Connect again and approve every permission.", False), 400
         st, me = _http("GET", f"{X_API}/users/me?user.fields=public_metrics,name,username",
                        headers={"Authorization": f"Bearer {at}"})
         u = (me or {}).get("data") or {}
