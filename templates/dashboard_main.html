@@ -799,6 +799,9 @@ function renderDashboard(d){
             <div class="glass">
                 <div class="section-title">Budget Transparency</div>
                 <div class="info-row"><span class="info-key">Total Budget</span><span class="info-val">$${budget.toLocaleString()}</span></div>
+                ${(fee.amount_paid!=null&&fee.amount_received!=null) ? `<div class="info-row"><span class="info-key">Amount Paid</span><span class="info-val">$${Number(fee.amount_paid).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>
+                <div class="info-row"><span class="info-key">Payment Fees</span><span class="info-val">$${Math.max(0,Number(fee.amount_paid)-Number(fee.amount_received)).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>
+                <div class="info-row"><span class="info-key">Amount Received</span><span class="info-val">$${Number(fee.amount_received).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>` : ''}
                 ${fee.mode==='YES' ? `<div class="budget-breakdown">
                     <div class="budget-part"><div class="budget-part-label">Ops Fee (${fee.percent}%)</div><div class="budget-part-val" style="color:#fff;">$${opsFee.toLocaleString()}</div><div class="budget-part-sub">Non-refundable</div></div>
                     <div class="budget-part"><div class="budget-part-label">View Guarantee (${fee.guarantee_percent}%)</div><div class="budget-part-val" style="color:#00cc6a;">$${viewBudget.toLocaleString()}</div><div class="budget-part-sub">Refundable if undelivered</div></div>

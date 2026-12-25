@@ -1144,9 +1144,6 @@ def attach_fee(cur, rows, admin=False, key='campaign_id'):
     for r in rows:
         if r and r.get(key):
             f = dict(info.get(r[key]) or fee_info({}))
-            if not admin:
-                f.pop('amount_paid', None)
-                f.pop('amount_received', None)
             r['fee'] = f
 
 
