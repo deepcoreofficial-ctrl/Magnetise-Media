@@ -945,6 +945,12 @@ def admin_clients():
         attach_fee(cur, clients, admin=True)
     except Exception as _e:
         print(f"attach_fee(admin) failed: {_e}")
+    try:                                   # campaigns with several cycles: the Edit Campaign window edits each cycle
+        import cycles_web
+        for _c in clients:
+            _c['cycles'] = cycles_web.overview(cur, _c['campaign_id']) if _c.get('campaign_id') else []
+    except Exception as _e:
+        print(f"cycles(admin) failed: {_e}")
     cur.close()
     for c in clients:
         c['show_campaign_link'] = 0 if str(c.get('show_campaign_link')) == '0' else 1
@@ -1131,6 +1137,28 @@ def fee_info(row, admin=False):
     return out
 
 
+def _cycle_fee(cur, campaign_id, out):
+    """A campaign with several cycles: fee / guarantee / paid / received are the SUM over its cycles."""
+    try:
+        import cycles_web
+        t = cycles_web.fee_totals(cur, campaign_id)
+    except Exception as e:
+        print(f"cycle fee failed: {e}")
+        t = None
+    if not t:
+        return out
+    out = dict(out)
+    out['budget'] = t['budget']
+    if t['fee_amount'] > 0:
+        out.update({'mode': 'YES', 'percent': t['percent'], 'fee_amount': t['fee_amount'],
+                    'guarantee_amount': t['guarantee_amount'],
+                    'guarantee_percent': round(100 - (t['percent'] or 0), 2)})
+    out['amount_paid'] = t['amount_paid']
+    out['amount_received'] = t['amount_received']
+    out['multi_cycle'] = True
+    return out
+
+
 def attach_fee(cur, rows, admin=False, key='campaign_id'):
     """Add row['fee'] (fee_info) to each row that has a campaign id. Client views never get payment amounts."""
     ensure_fee_cols()
@@ -1141,6 +1169,8 @@ def attach_fee(cur, rows, admin=False, key='campaign_id'):
                     "FROM campaigns WHERE campaign_id IN (" + ",".join(["%s"] * len(ids)) + ")", tuple(ids))
         for r in cur.fetchall():
             info[r['campaign_id']] = fee_info(r)
+        for _cid in list(info.keys()):
+            info[_cid] = _cycle_fee(cur, _cid, info[_cid])
     for r in rows:
         if r and r.get(key):
             f = dict(info.get(r[key]) or fee_info({}))
@@ -1154,8 +1184,9 @@ def fee_for_campaign(campaign_id):
     c2.execute("SELECT budget_total, fee_mode, fee_percent, fee_text, amount_paid, amount_received FROM campaigns WHERE campaign_id=%s",
                (campaign_id,))
     r = c2.fetchone() or {}
+    out = _cycle_fee(c2, campaign_id, fee_info(r))
     c2.close()
-    return fee_info(r)
+    return out
 
 
 def save_fee_fields(cur, campaign_id, data):
@@ -2495,6 +2526,9 @@ def bot_submit_clip():
             cur.close()
             return jsonify({'success': False, 'message': 'Campaign not found'}), 404
 
+        import cycles_web
+        _cyc_no = cycles_web.cycle_for_new_clip(cur, campaign_id, data.get('cycle'))
+
         # Same clip sent again (e.g. the bot's "send existing clips" backfill): update it instead of duplicating
         if url:
             cur.execute("SELECT id FROM clips WHERE campaign_id=%s AND url=%s LIMIT 1", (campaign_id, url))
@@ -2502,15 +2536,19 @@ def bot_submit_clip():
             if _dup:
                 cur.execute("UPDATE clips SET views=%s, status=%s WHERE campaign_id=%s AND url=%s",
                             (views, status, campaign_id, url))
+                if data.get('cycle'):
+                    cur.execute("UPDATE clips SET cycle=%s WHERE campaign_id=%s AND url=%s", (_cyc_no, campaign_id, url))
                 cur.execute("SELECT id FROM top_clips WHERE campaign_id=%s AND url=%s LIMIT 1", (campaign_id, url))
                 if cur.fetchone():
                     cur.execute("UPDATE top_clips SET views=%s, status=%s WHERE campaign_id=%s AND url=%s",
                                 (views, status, campaign_id, url))
+                    if data.get('cycle'):
+                        cur.execute("UPDATE top_clips SET cycle=%s WHERE campaign_id=%s AND url=%s", (_cyc_no, campaign_id, url))
                 else:
                     cur.execute("""
-                        INSERT INTO top_clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status, account_username)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-                    """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status, account_username))
+                        INSERT INTO top_clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status, account_username, cycle)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status, account_username, _cyc_no))
                 total_views = resync_campaign_views(cur, campaign_id)
                 mysql.connection.commit()
                 cur.close()
@@ -2518,13 +2556,13 @@ def bot_submit_clip():
 
         # Insert clip into both tables with its moderation status
         cur.execute("""
-            INSERT INTO top_clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status, account_username)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-        """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status, account_username))
+            INSERT INTO top_clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status, account_username, cycle)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status, account_username, _cyc_no))
         cur.execute("""
-            INSERT INTO clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status, account_username)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-        """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status, account_username))
+            INSERT INTO clips (campaign_id, clipper_name, platform, views, url, youtube_video_id, status, account_username, cycle)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (campaign_id, clipper_name, platform, views, url, yt_video_id, status, account_username, _cyc_no))
 
         # Auto-add the posting account to the client's Accounts page (best-effort, never blocks the clip)
         try:
@@ -2914,6 +2952,20 @@ def dashboard_data():
     except Exception as _e:
         print(f"attach_fee(client) failed: {_e}")
     row['all_campaigns_fee'] = {c['campaign_id']: c.get('fee') for c in all_campaigns if c.get('campaign_id')}
+    # Cycles: [] for a normal campaign. With several cycles, budget spent = sum of each cycle's views x its own CPM.
+    row['cycles'] = []
+    try:
+        if row.get('campaign_id'):
+            import cycles_web
+            _cc = mysql.connection.cursor()
+            row['cycles'] = cycles_web.overview(_cc, row['campaign_id'])
+            _cc.close()
+            if row['cycles']:
+                _spent = round(sum(c['spent'] for c in row['cycles']), 2)
+                row['budget_spent'] = _spent
+                row['budget_remaining'] = round(float(row.get('budget_total') or 0) - _spent, 2)
+    except Exception as _e:
+        print(f"cycles overview failed: {_e}")
     row['impersonating'] = bool(session.get('impersonator_email'))
     row['impersonator_email'] = session.get('impersonator_email')
 
@@ -3468,6 +3520,37 @@ def dashboard_report():
         ('GRID', (0,0), (-1,-1), 0.3, colors.HexColor('#e0e0e0')),
     ]))
     story.append(bt)
+
+    # Several cycles: one row per cycle (each cycle keeps its own budget, CPM, fee and payment)
+    try:
+        import cycles_web
+        _cc = mysql.connection.cursor()
+        _cycles = cycles_web.overview(_cc, d['campaign_id'])
+        _cc.close()
+    except Exception:
+        _cycles = []
+    if _cycles:
+        story.append(Paragraph('Cycle Breakdown', h2_style))
+        cyd = [['Cycle', 'Budget', 'CPM', 'Views / Target', 'Paid', 'Received']]
+        for c in _cycles:
+            cyd.append([f"{c['cycle']}" + (' (current)' if c['status'] == 'ACTIVE' else ''),
+                        f"${c['budget_total']:,.2f}", f"${c['cpm']:.2f}",
+                        f"{c['views']:,} / {c['target_views']:,} ({c['pct']}%)",
+                        f"${c['amount_paid']:,.2f}" if c['amount_paid'] is not None else '-',
+                        f"${c['amount_received']:,.2f}" if c['amount_received'] is not None else '-'])
+        cyt = Table(cyd, colWidths=[24*mm, 26*mm, 18*mm, 52*mm, 25*mm, 25*mm])
+        cyt.setStyle(TableStyle([
+            ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),
+            ('FONTNAME', (0,1), (-1,-1), 'Helvetica'),
+            ('FONTSIZE', (0,0), (-1,-1), 8),
+            ('TEXTCOLOR', (0,1), (-1,-1), colors.black),
+            ('ROWBACKGROUNDS', (0,1), (-1,-1), [colors.HexColor('#f9f9f9'), colors.white]),
+            ('TOPPADDING', (0,0), (-1,-1), 6),
+            ('BOTTOMPADDING', (0,0), (-1,-1), 6),
+            ('LEFTPADDING', (0,0), (-1,-1), 6),
+            ('GRID', (0,0), (-1,-1), 0.3, colors.HexColor('#e0e0e0')),
+        ]))
+        story.append(cyt)
 
     if history:
         story.append(Paragraph('Views History', h2_style))
@@ -4321,6 +4404,13 @@ try:
     account_access.register(app, mysql, BOT_SECRET, notify, _admin_recipients, is_super)
 except Exception as _e:
     print(f"account_access not loaded: {_e}")
+
+try:
+    import cycles_web
+    cycles_web.register(app, mysql, BOT_SECRET,
+                        admin_ok=lambda _cur, _cid: bool(session.get('admin_logged_in')) and can_access_campaign(_cur, _cid))
+except Exception as _e:
+    print(f"cycles_web not loaded: {_e}")
 
 try:
     import analytics

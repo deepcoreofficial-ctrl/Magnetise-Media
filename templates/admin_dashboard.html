@@ -1123,17 +1123,18 @@
             <button class="modal-close" onclick="closeModal('editCampaignModal')">×</button>
         </div>
         <div class="modal-client-info" id="editCampaignInfo"></div>
+        <div id="eCycles" style="display:none;"></div>
         <div class="field"><label>Campaign Name</label><input type="text" id="editName"/></div>
         <div class="field-row">
-            <div class="field"><label>Budget ($)</label><input type="number" id="editBudget" oninput="feePreview('e')"/></div>
-            <div class="field"><label>Target Views</label><input type="number" id="editTarget"/></div>
+            <div class="field"><label id="editBudgetLbl">Budget ($)</label><input type="number" id="editBudget" oninput="feePreview('e')"/></div>
+            <div class="field"><label id="editTargetLbl">Target Views</label><input type="number" id="editTarget"/></div>
         </div>
         <div class="field-row">
             <div class="field"><label>Current Views</label><input type="number" id="editViews"/></div>
-            <div class="field"><label>CPM ($ / 1k)</label><input type="number" id="editCpm" step="0.01"/></div>
+            <div class="field" id="editCpmWrap"><label>CPM ($ / 1k)</label><input type="number" id="editCpm" step="0.01"/></div>
         </div>
 
-        <div class="pw-section" style="margin-bottom:14px;">
+        <div class="pw-section" id="eFeeSection" style="margin-bottom:14px;">
             <div class="pw-section-title">Management fee</div>
             <div class="field"><label>Does Magnetise Media take a management fee?</label>
                 <select id="eFeeMode" onchange="feeToggle('e')">
@@ -2264,11 +2265,73 @@ function openEditCampaign(c){
     document.getElementById('editEnd').value    = (c.expected_end_date || '').slice(0,10);
     document.getElementById('editStatus').value = (c.campaign_status || 'ACTIVE').toUpperCase() === 'COMPLETED' ? 'COMPLETED' : 'ACTIVE';
     feeFill('e', c.fee);
+    renderEditCycles(c);
     document.getElementById('editCampaignMsg').style.display = 'none';
     document.getElementById('editCampaignModal').classList.add('open');
 }
+// ---- campaigns with several cycles: total + every cycle editable ----
+let _editCycles = [];
+function renderEditCycles(c){
+    _editCycles = c.cycles || [];
+    const box = document.getElementById('eCycles');
+    const multi = _editCycles.length > 0;
+    box.style.display = multi ? '' : 'none';
+    document.getElementById('eFeeSection').style.display = multi ? 'none' : '';
+    document.getElementById('editCpmWrap').style.display = multi ? 'none' : '';
+    document.getElementById('editBudgetLbl').textContent = multi ? 'Total Budget, all cycles ($)' : 'Budget ($)';
+    document.getElementById('editTargetLbl').textContent = multi ? 'Total Target Views, all cycles' : 'Target Views';
+    if(!multi){ box.innerHTML=''; return; }
+    box.innerHTML = '<p style="color:var(--muted);font-size:11px;margin:0 0 10px;">Edit any cycle below. The totals above are the sum of all cycles; changing a total adjusts the CURRENT cycle.</p>' +
+      _editCycles.map(cy => {
+        const n = cy.cycle, cur = cy.status==='ACTIVE';
+        return `<div class="pw-section" style="margin-bottom:12px;">
+          <div class="pw-section-title">Cycle ${n} ${cur?'(current)':'(previous)'}</div>
+          <div class="field-row">
+            <div class="field"><label>Budget ($)</label><input type="number" step="0.01" id="cy${n}_budget" value="${cy.budget_total ?? ''}"/></div>
+            <div class="field"><label>Target views</label><input type="number" id="cy${n}_target" value="${cy.target_views ?? ''}"/></div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label>CPM ($ / 1k)</label><input type="number" step="0.01" id="cy${n}_cpm" value="${cy.cpm ?? ''}"/></div>
+            <div class="field"><label>Management fee</label>
+              <select id="cy${n}_mode"><option value="YES" ${cy.fee_mode==='YES'?'selected':''}>Yes</option><option value="NO" ${cy.fee_mode==='NO'?'selected':''}>No</option><option value="TRIAL" ${cy.fee_mode==='TRIAL'?'selected':''}>Trial</option></select></div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label>Fee % (if Yes)</label><input type="number" step="0.1" id="cy${n}_pct" value="${cy.fee_percent ?? ''}"/></div>
+            <div class="field"><label>Paid / Received ($)</label>
+              <div style="display:flex;gap:6px;"><input type="number" step="0.01" id="cy${n}_paid" value="${cy.amount_paid ?? ''}" placeholder="paid"/><input type="number" step="0.01" id="cy${n}_recv" value="${cy.amount_received ?? ''}" placeholder="received"/></div></div>
+          </div>
+        </div>`;
+      }).join('');
+}
+function cyclesBody(){
+    return _editCycles.map(cy => {
+        const n = cy.cycle, g = id => document.getElementById('cy'+n+'_'+id).value;
+        return {cycle:n, budget_total:g('budget'), target_views:g('target'), cpm_rate:g('cpm'),
+                fee_mode:g('mode'), fee_percent:g('pct'), amount_paid:g('paid'), amount_received:g('recv')};
+    });
+}
 async function submitEditCampaign(){
     const msg = document.getElementById('editCampaignMsg');
+    if(_editCycles.length){
+        const btn = document.getElementById('editCampaignBtn');
+        btn.disabled = true; btn.textContent = 'Saving...';
+        try{
+            const r1 = await fetch('/api/admin/cycles-update',{method:'POST',headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({campaign_id:_editCampaignId, cycles:cyclesBody(),
+                    total_budget:document.getElementById('editBudget').value, total_target:document.getElementById('editTarget').value})});
+            const d1 = await r1.json();
+            if(!d1.success){ showModalMsg(msg, d1.message || 'Error.', 'error'); return; }
+            const r2 = await fetch('/api/admin/update-campaign',{method:'POST',headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({campaign_id:_editCampaignId, campaign_name:document.getElementById('editName').value.trim(),
+                    current_views:document.getElementById('editViews').value, start_date:document.getElementById('editStart').value,
+                    expected_end_date:document.getElementById('editEnd').value, status:document.getElementById('editStatus').value})});
+            const d2 = await r2.json();
+            if(d2.success){ closeModal('editCampaignModal'); showToast('Campaign updated.'); loadData(); }
+            else { showModalMsg(msg, d2.message || 'Error.', 'error'); }
+        }catch(e){ showModalMsg(msg, 'Network error.', 'error'); }
+        finally{ btn.disabled = false; btn.textContent = 'Save Changes'; }
+        return;
+    }
     const body = {
         campaign_id: _editCampaignId,
         campaign_name: document.getElementById('editName').value.trim(),
