@@ -643,6 +643,41 @@ async function init(){
     }catch(e){showPending();}
 }
 
+
+function _money(v){return '$'+Number(v||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});}
+function cycleCardHTML(c,current){
+    const paid=c.amount_paid,recv=c.amount_received;
+    const hasPay=(paid!=null&&recv!=null);
+    const feeTxt=c.fee_mode==='YES'?`Ops fee ${c.fee_percent}% (${_money(c.fee_amount)})`:(c.fee_mode==='TRIAL'?'Trial - no fee':'No management fee');
+    const when=(c.started_at||'')+(c.ended_at?' to '+c.ended_at:(c.started_at?' to present':''));
+    return `<div class="glass" style="margin-bottom:14px;${current?'border-color:rgba(0,204,106,0.35);':''}">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+            <div class="section-title" style="margin-bottom:0;">Cycle ${c.cycle}</div>
+            <span style="font-size:11px;font-weight:700;letter-spacing:.05em;color:${current?'#00cc6a':'#888'};">${current?'CURRENT':'COMPLETED'}${when?' &middot; '+esc(when):''}</span>
+        </div>
+        <div class="progress-header"><span class="progress-label">${Number(c.views).toLocaleString()} of ${Number(c.target_views).toLocaleString()} views</span><span class="progress-pct">${c.pct}%</span></div>
+        <div class="progress-bar"><div class="progress-fill" style="width:${c.pct}%"></div></div>
+        <div class="info-row" style="margin-top:12px;"><span class="info-key">Budget</span><span class="info-val">${_money(c.budget_total)}</span></div>
+        <div class="info-row"><span class="info-key">Management Fee</span><span class="info-val">${esc(feeTxt)}</span></div>
+        ${hasPay?`<div class="info-row"><span class="info-key">Amount Paid</span><span class="info-val">${_money(paid)}</span></div>
+        <div class="info-row"><span class="info-key">Payment Fees</span><span class="info-val">${_money(Math.max(0,paid-recv))}</span></div>
+        <div class="info-row"><span class="info-key">Amount Received</span><span class="info-val">${_money(recv)}</span></div>`:''}
+        <div class="info-row"><span class="info-key">CPM</span><span class="info-val">$${Number(c.cpm).toFixed(2)}</span></div>
+        <div class="info-row"><span class="info-key">Clips</span><span class="info-val">${Number(c.clips).toLocaleString()}</span></div>
+        <div class="info-row"><span class="info-key">Views Delivered</span><span class="info-val">${Number(c.views).toLocaleString()}</span></div>
+    </div>`;
+}
+function cyclesBlocks(d){
+    const cy=(d&&d.cycles)||[];
+    if(!cy.length)return {current:'',old:''};
+    const cur=cy.filter(c=>c.status==='ACTIVE').slice(-1)[0];
+    const old=cy.filter(c=>c.status!=='ACTIVE').reverse();
+    return {
+        current: cur?`<div style="margin-bottom:20px;"><div class="section-title">Current Cycle</div>${cycleCardHTML(cur,true)}</div>`:'',
+        old: old.length?`<div style="margin-top:20px;"><div class="section-title">Previous Cycles</div>${old.map(c=>cycleCardHTML(c,false)).join('')}</div>`:''
+    };
+}
+
 function renderDashboard(d){
     const cv=d.current_views||0,tv=d.target_views||1;
     const pct=Math.min(Math.round((cv/tv)*100),100);
@@ -744,7 +779,7 @@ function renderDashboard(d){
                         View Account
                     </button>
 
-                    <a href="https://discord.gg/5p3uxnzKjt"
+                    <a href="https://discord.gg/"
                     target="_blank"
                     class="btn-primary"
                     style="font-size:13px;padding:10px 22px;text-decoration:none;"
@@ -760,6 +795,8 @@ function renderDashboard(d){
         return;
     }
 
+    if(d.cycles&&d.cycles.length>1){renderMultiCycle(d,cs,elapsed);return;}
+    const cyc=cyclesBlocks(d);
     document.getElementById('dashboardContent').innerHTML=`
         <div style="text-align:center;">${statusPillHTML(cs)}</div>
         <div class="stats-grid">
@@ -772,6 +809,7 @@ function renderDashboard(d){
             <div class="progress-header"><span class="progress-label">Views progress toward target</span><span class="progress-pct">${pct}%</span></div>
             <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
         </div>
+        ${cyc.current}
         <div class="graph-card">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
                 <div class="section-title" style="margin-bottom:0;">Views Over Time</div>
@@ -798,7 +836,7 @@ function renderDashboard(d){
             </div>
             <div class="glass">
                 <div class="section-title">Budget Transparency</div>
-                <div class="info-row"><span class="info-key">Total Budget</span><span class="info-val">$${budget.toLocaleString()}</span></div>
+                <div class="info-row"><span class="info-key">${(d.cycles&&d.cycles.length)?'Total Budget (all cycles)':'Total Budget'}</span><span class="info-val">$${budget.toLocaleString()}</span></div>
                 ${(fee.amount_paid!=null&&fee.amount_received!=null) ? `<div class="info-row"><span class="info-key">Amount Paid</span><span class="info-val">$${Number(fee.amount_paid).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>
                 <div class="info-row"><span class="info-key">Payment Fees</span><span class="info-val">$${Math.max(0,Number(fee.amount_paid)-Number(fee.amount_received)).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>
                 <div class="info-row"><span class="info-key">Amount Received</span><span class="info-val">$${Number(fee.amount_received).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>` : ''}
@@ -823,6 +861,7 @@ function renderDashboard(d){
             <div style="font-size:13px;font-weight:700;color:#fff;letter-spacing:.04em;text-transform:uppercase;margin-bottom:20px;">Weekly Milestones</div>
             <div id="milestonesGrid"></div>
         </div>
+        ${cyc.old}
         ${isCompleted
             ?`<div class="report-box"><div class="report-box-text"><h3>Campaign Report Ready</h3><p>Your campaign is complete. Download your full PDF report.</p></div><a class="btn-download" href="/api/dashboard/report" target="_blank"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download Report</a></div>`
             :`<div class="report-unavail">Campaign report will be available once your campaign is completed.</div>`
@@ -835,6 +874,188 @@ function renderDashboard(d){
     loadPlatformBreakdown();
     setTimeout(loadEngagementRate,0);
     loadWeeklyMilestones();
+}
+
+/* ===== Multi-cycle client dashboard: current cycle on top, old cycles below, combined view, contact bar last ===== */
+const _cyCharts={};
+function _cycDays(c){
+    if(!c.started_at)return '—';
+    const a=new Date(c.started_at),b=c.ended_at?new Date(c.ended_at):new Date();
+    return Math.max(0,Math.round((b-a)/864e5));
+}
+function _cycBreakdownHTML(c){
+    const paid=c.amount_paid,recv=c.amount_received,hasPay=(paid!=null&&recv!=null);
+    const feeTxt=c.fee_mode==='YES'?`Ops fee ${c.fee_percent}% (${_money(c.fee_amount)})`:(c.fee_mode==='TRIAL'?'Trial - no fee':'No management fee');
+    return `<div class="glass" style="margin-top:14px;">
+        <div class="section-title">Cycle ${c.cycle} Breakdown</div>
+        <div class="info-row"><span class="info-key">Budget</span><span class="info-val">${_money(c.budget_total)}</span></div>
+        <div class="info-row"><span class="info-key">Management Fee</span><span class="info-val">${esc(feeTxt)}</span></div>
+        ${hasPay?`<div class="info-row"><span class="info-key">Amount Paid</span><span class="info-val">${_money(paid)}</span></div>
+        <div class="info-row"><span class="info-key">Payment Fees</span><span class="info-val">${_money(Math.max(0,paid-recv))}</span></div>
+        <div class="info-row"><span class="info-key">Amount Received</span><span class="info-val">${_money(recv)}</span></div>`:''}
+        <div class="info-row"><span class="info-key">CPM</span><span class="info-val">$${Number(c.cpm).toFixed(2)}</span></div>
+        <div class="info-row"><span class="info-key">Clips</span><span class="info-val">${Number(c.clips).toLocaleString()}</span></div>
+        <div class="info-row"><span class="info-key">Views Delivered</span><span class="info-val">${Number(c.views).toLocaleString()}</span></div>
+        <div class="info-row"><span class="info-key">Views Remaining</span><span class="info-val">${Math.max(0,c.target_views-c.views).toLocaleString()}</span></div>
+        <div class="info-row"><span class="info-key">Budget Used</span><span class="info-val">${_money(c.spent)}</span></div>
+    </div>`;
+}
+function _cycSectionHTML(c,current,full){
+    const n=c.cycle,when=(c.started_at||'')+(c.ended_at?' to '+c.ended_at:(c.started_at?' to present':''));
+    return `<div style="margin-top:${current?0:34}px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.08);">
+            <div style="font-size:20px;font-weight:800;color:#fff;letter-spacing:-.3px;">Cycle ${n}</div>
+            <span style="font-size:11px;font-weight:700;letter-spacing:.05em;color:${current?'#00cc6a':'#888'};">${current?'CURRENT':'COMPLETED'}${when?' &middot; '+esc(when):''}</span>
+        </div>
+        <div class="stats-grid">
+            <div class="stat-card"><div class="stat-label">Current Views</div><div class="stat-value">${Number(c.views).toLocaleString()}</div></div>
+            <div class="stat-card"><div class="stat-label">Target Views</div><div class="stat-value white">${Number(c.target_views).toLocaleString()}</div></div>
+            <div class="stat-card"><div class="stat-label">Days</div><div class="stat-value amber">${_cycDays(c)}</div></div>
+            <div class="stat-card"><div class="stat-label">Progress</div><div class="stat-value amber">${c.pct}%</div></div>
+        </div>
+        <div class="glass" style="margin-bottom:20px;">
+            <div class="progress-header"><span class="progress-label">Cycle ${n} views progress toward target</span><span class="progress-pct">${c.pct}%</span></div>
+            <div class="progress-bar"><div class="progress-fill" style="width:${c.pct}%"></div></div>
+        </div>
+        <div class="graph-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
+                <div class="section-title" style="margin-bottom:0;">Cycle ${n} - Views Over Time</div>
+                <div style="display:flex;gap:6px;">
+                    <button class="tf-btn" onclick="setCycleTF(this,${n},1)">24H</button>
+                    <button class="tf-btn" onclick="setCycleTF(this,${n},7)">7D</button>
+                    <button class="tf-btn" onclick="setCycleTF(this,${n},15)">15D</button>
+                    <button class="tf-btn" onclick="setCycleTF(this,${n},30)">30D</button>
+                    <button class="tf-btn active" onclick="setCycleTF(this,${n},null)">All</button>
+                </div>
+            </div>
+            <canvas id="cy${n}Chart"></canvas>
+            <div class="no-graph" id="cy${n}NoGraph" style="display:none;">No history yet for this cycle.</div>
+        </div>
+        ${_cycBreakdownHTML(c)}
+        ${full?`<div id="cy${n}Clips" style="margin-top:20px;"></div>
+        <div id="cy${n}LB" style="margin-top:20px;"></div>
+        <div class="glass" id="cy${n}PSection" style="display:none;margin-top:20px;">
+            <div style="font-size:13px;font-weight:700;color:#fff;letter-spacing:.04em;text-transform:uppercase;margin-bottom:20px;">Cycle ${n} - Platform Breakdown</div>
+            <div style="display:grid;grid-template-columns:180px 1fr;gap:24px;align-items:center;">
+                <canvas id="cy${n}PChart" style="max-height:180px;"></canvas>
+                <div id="cy${n}PLegend"></div>
+            </div>
+        </div>`:''}
+    </div>`;
+}
+async function loadCycleGraph(n,days){
+    try{
+        const res=await fetch('/api/dashboard/views-history?cycle='+n+(days?'&days='+days:''));
+        const result=await res.json();
+        const history=result.history||[];
+        const cv=document.getElementById('cy'+n+'Chart'),msg=document.getElementById('cy'+n+'NoGraph');
+        if(!cv)return;
+        if(_cyCharts[n]){_cyCharts[n].destroy();_cyCharts[n]=null;}
+        if(history.length<1){cv.style.display='none';if(msg)msg.style.display='';return;}
+        cv.style.display='';if(msg)msg.style.display='none';
+        const labels=history.map(h=>_histLabel(h,days));
+        const ctx=cv.getContext('2d');
+        const g=ctx.createLinearGradient(0,0,0,cv.offsetHeight||220);
+        g.addColorStop(0,'rgba(255,255,255,0.18)');g.addColorStop(1,'rgba(255,255,255,0)');
+        _cyCharts[n]=new Chart(ctx,{type:'line',data:{labels,datasets:[{label:'Views',data:history.map(h=>h.views),borderColor:'#ffffff',backgroundColor:g,borderWidth:2,pointRadius:0,pointHoverRadius:4,tension:0.25,fill:true}]},
+            options:{responsive:true,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false}},scales:{x:{ticks:_xTicks(labels,days),grid:{color:'rgba(255,255,255,0.04)'}},y:{min:0,ticks:{color:'#555',font:{size:11},callback:v=>Number(v).toLocaleString()},grid:{color:'rgba(255,255,255,0.04)'}}}}});
+    }catch(e){}
+}
+function setCycleTF(btn,n,days){btn.parentElement.querySelectorAll('.tf-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');loadCycleGraph(n,days);}
+
+function renderMultiCycle(d,cs,elapsed){
+    const cv=d.current_views||0,tv=d.target_views||1;
+    const pct=Math.min(Math.round((cv/tv)*100),100);
+    const budget=Number(d.budget_total||0);
+    const fee=d.fee||{mode:'NO',text:'No details provided by admin.'};
+    const cycles=d.cycles.slice().sort((a,b)=>a.cycle-b.cycle);
+    const curC=cycles.filter(c=>c.status==='ACTIVE').slice(-1)[0]||cycles[cycles.length-1];
+    const olds=cycles.filter(c=>c!==curC).sort((a,b)=>b.cycle-a.cycle);
+    const sumPaid=cycles.reduce((a,c)=>a+Number(c.amount_paid||0),0);
+    const sumRecv=cycles.reduce((a,c)=>a+Number(c.amount_received||0),0);
+    const sumFee=cycles.reduce((a,c)=>a+Number(c.fee_amount||0),0);
+    const sumSpent=cycles.reduce((a,c)=>a+Number(c.spent||0),0);
+    const hasPay=cycles.some(c=>c.amount_paid!=null&&c.amount_received!=null);
+    const combined=`<div style="margin-top:34px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.08);">
+            <div style="font-size:20px;font-weight:800;color:#fff;letter-spacing:-.3px;">Overall - All Cycles Combined</div>
+            <span style="font-size:11px;font-weight:700;letter-spacing:.05em;color:#888;">${cycles.length} CYCLES</span>
+        </div>
+        <div class="stats-grid">
+            <div class="stat-card"><div class="stat-label">Total Views</div><div class="stat-value">${Number(cv).toLocaleString()}</div></div>
+            <div class="stat-card"><div class="stat-label">Total Target</div><div class="stat-value white">${Number(tv).toLocaleString()}</div></div>
+            <div class="stat-card"><div class="stat-label">Days Elapsed</div><div class="stat-value amber">${elapsed}</div></div>
+            <div class="stat-card"><div class="stat-label">Progress</div><div class="stat-value amber">${pct}%</div></div>
+        </div>
+        <div class="glass" style="margin-bottom:20px;">
+            <div class="progress-header"><span class="progress-label">Total views progress toward total target</span><span class="progress-pct">${pct}%</span></div>
+            <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
+        </div>
+        <div class="graph-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
+                <div class="section-title" style="margin-bottom:0;">Views Over Time (All Cycles)</div>
+                <div style="display:flex;gap:6px;">
+                    <button class="tf-btn" onclick="setGraphTimeFrame(this,1)">24H</button>
+                    <button class="tf-btn active" onclick="setGraphTimeFrame(this,7)">7D</button>
+                    <button class="tf-btn" onclick="setGraphTimeFrame(this,15)">15D</button>
+                    <button class="tf-btn" onclick="setGraphTimeFrame(this,30)">30D</button>
+                    <button class="tf-btn" onclick="setGraphTimeFrame(this,null)">All</button>
+                </div>
+            </div>
+            <canvas id="viewsChart"></canvas>
+            <div class="no-graph" id="noGraphMsg" style="display:none;">No history yet.</div>
+        </div>
+        <div class="info-grid">
+            <div class="glass">
+                <div class="section-title">Campaign Details</div>
+                <div class="info-row"><span class="info-key">Campaign Name</span><span class="info-val">${esc(d.campaign_name)}</span></div>
+                <div class="info-row"><span class="info-key">Campaign ID</span><span class="info-val">${esc(d.campaign_id||'—')}</span></div>
+                <div class="info-row"><span class="info-key">Status</span><span class="info-val">${cs.charAt(0)+cs.slice(1).toLowerCase()}</span></div>
+                <div class="info-row"><span class="info-key">Start Date</span><span class="info-val">${esc(d.start_date||'—')}</span></div>
+                <div class="info-row"><span class="info-key">Expected End</span><span class="info-val">${esc(d.expected_end_date||'---')}</span></div>
+                <div class="info-row"><span class="info-key">Days Elapsed</span><span class="info-val">${elapsed}</span></div>
+            </div>
+            <div class="glass">
+                <div class="section-title">Budget Transparency (All Cycles)</div>
+                <div class="info-row"><span class="info-key">Total Budget</span><span class="info-val">${_money(budget)}</span></div>
+                ${hasPay?`<div class="info-row"><span class="info-key">Amount Paid</span><span class="info-val">${_money(sumPaid)}</span></div>
+                <div class="info-row"><span class="info-key">Payment Fees</span><span class="info-val">${_money(Math.max(0,sumPaid-sumRecv))}</span></div>
+                <div class="info-row"><span class="info-key">Amount Received</span><span class="info-val">${_money(sumRecv)}</span></div>`:''}
+                <div class="info-row"><span class="info-key">Management Fee (total)</span><span class="info-val">${_money(sumFee)}</span></div>
+                <div class="info-row"><span class="info-key">Budget Used</span><span class="info-val">${_money(sumSpent)}</span></div>
+                <div class="info-row" style="margin-top:12px;"><span class="info-key">Views Delivered</span><span class="info-val">${Number(cv).toLocaleString()}</span></div>
+                <div class="info-row"><span class="info-key">Views Remaining</span><span class="info-val">${Math.max(0,tv-cv).toLocaleString()}</span></div>
+            </div>
+        </div>
+        <div id="topClipsSection" style="margin-top:20px;"></div>
+        <div id="clipperLeaderboardSection" style="margin-top:20px;"></div>
+        <div class="glass" id="platformSection" style="display:none;margin-top:20px;">
+            <div style="font-size:13px;font-weight:700;color:#fff;letter-spacing:.04em;text-transform:uppercase;margin-bottom:20px;">Platform Breakdown (All Cycles)</div>
+            <div style="display:grid;grid-template-columns:180px 1fr;gap:24px;align-items:center;">
+                <canvas id="platformChart" style="max-height:180px;"></canvas>
+                <div id="platformLegend"></div>
+            </div>
+        </div>
+        <div class="glass" id="milestonesSection" style="display:none;margin-top:20px;">
+            <div style="font-size:13px;font-weight:700;color:#fff;letter-spacing:.04em;text-transform:uppercase;margin-bottom:20px;">Weekly Milestones</div>
+            <div id="milestonesGrid"></div>
+        </div>
+    </div>`;
+    document.getElementById('dashboardContent').innerHTML=`
+        <div style="text-align:center;">${statusPillHTML(cs)}</div>
+        ${_cycSectionHTML(curC,true,false)}
+        ${olds.map(c=>_cycSectionHTML(c,false,true)).join('')}
+        ${combined}
+        <div class="report-unavail" style="margin-top:30px;">Campaign report will be available once your campaign is completed.</div>
+        <div class="contact-box"><p>Questions about your campaign?</p><a href="mailto:magnetisemediaa.co@gmail.com">magnetisemediaa.co@gmail.com</a></div>`;
+    loadCycleGraph(curC.cycle,null);
+    olds.forEach(c=>{
+        loadCycleGraph(c.cycle,null);
+        loadTopClips('cy'+c.cycle+'Clips',c.cycle);
+        loadLeaderboard('cy'+c.cycle+'LB',c.cycle);
+        loadPlatformBreakdown("cy"+c.cycle+"P",c.cycle);
+    });
+    loadTopClips();loadLeaderboard();loadPlatformBreakdown();loadWeeklyMilestones();
 }
 
 async function openCampaignAnalyticsModal(){
@@ -881,25 +1102,25 @@ async function openCampaignAnalyticsModal(){
     }catch(e){}
 }
 
-async function loadPlatformBreakdown(){
+async function loadPlatformBreakdown(pfx='platform',cy=0){
     try{
-        const res=await fetch('/api/dashboard/platform-breakdown');
+        const res=await fetch('/api/dashboard/platform-breakdown'+(cy?'?cycle='+cy:''));
         const data=await res.json();
         if(!data.success||!data.breakdown||data.breakdown.length===0) return;
-        document.getElementById('platformSection').style.display='';
+        document.getElementById(pfx+'Section').style.display='';
         const COLORS={'tiktok':'#69C9D0','tt':'#69C9D0','youtube':'#FF4444','yt':'#FF4444','reels':'#E1306C','instagram':'#E1306C','ig':'#E1306C','shorts':'#FF6B35','x':'#E7E9EA','twitter':'#E7E9EA'};
         const FALLBACK=['#22c55e','#f59e0b','#8b5cf6','#38bdf8','#f472b6'];
         const labels=data.breakdown.map(r=>r.platform||'Other');
         const values=data.breakdown.map(r=>Number(r.total_views)||0);
         const colors=labels.map((l,i)=>COLORS[String(l).trim().toLowerCase()]||FALLBACK[i%FALLBACK.length]);
-        const ctx=document.getElementById('platformChart').getContext('2d');
+        const ctx=document.getElementById(pfx+'Chart').getContext('2d');
         new Chart(ctx,{
             type:'doughnut',
             data:{labels,datasets:[{data:values,backgroundColor:colors,borderWidth:0,hoverOffset:4}]},
             options:{responsive:true,cutout:'72%',plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>`${c.label}: ${Number(c.raw).toLocaleString()} views`}}}}
         });
         const total=values.reduce((a,b)=>a+b,0);
-        document.getElementById('platformLegend').innerHTML=data.breakdown.map((r,i)=>`
+        document.getElementById(pfx+'Legend').innerHTML=data.breakdown.map((r,i)=>`
             <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.05);">
                 <div style="display:flex;align-items:center;gap:10px;">
                     <div style="width:10px;height:10px;border-radius:50%;background:${colors[i]};flex-shrink:0;"></div>
@@ -1096,10 +1317,10 @@ async function loadLinkClicks(days=7){
 
 function setAnalyticsTimeFrame(btn,days){btn.parentElement.querySelectorAll('.tf-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');loadAnalyticsGraph(days);}
 
-async function loadTopClips(){
-    const section=document.getElementById('topClipsSection');if(!section)return;
+async function loadTopClips(secId='topClipsSection',cy=0){
+    const section=document.getElementById(secId);if(!section)return;
     try{
-        const res=await fetch('/api/dashboard/top-clips');
+        const res=await fetch('/api/dashboard/top-clips'+(cy?'?cycle='+cy:''));
         const result=await res.json();
         const clips=(result.clips||[]).filter(c=>(c.views||0)>=10000);
         let html=`<div class="glass"><div class="section-title">Top Performing Clips <span style="font-size:11px;font-weight:600;color:#555;margin-left:4px;">(10,000+ views only)</span></div>`;
@@ -1109,10 +1330,10 @@ async function loadTopClips(){
     }catch(e){section.innerHTML='';}
 }
 
-async function loadLeaderboard(){
-    const section=document.getElementById('clipperLeaderboardSection');if(!section)return;
+async function loadLeaderboard(secId='clipperLeaderboardSection',cy=0){
+    const section=document.getElementById(secId);if(!section)return;
     try{
-        const res=await fetch('/api/dashboard/leaderboard');
+        const res=await fetch('/api/dashboard/leaderboard'+(cy?'?cycle='+cy:''));
         const result=await res.json();
         const rows=result.leaderboard||[];
         if(rows.length===0){section.innerHTML='';return;}
@@ -1329,6 +1550,7 @@ async function submitAppeal(){
 async function renderAnalytics(d){
     const cv=d.current_views||0,tv=d.target_views||1,pct=Math.min(Math.round((cv/tv)*100),100);
     const cpm=d.cpm_rate?Number(d.cpm_rate).toFixed(2):'—';
+    const cyc=cyclesBlocks(d);
     const _fee=d.fee||{mode:'NO'};
     const budget=(_fee.mode==='YES'&&_fee.guarantee_amount!=null)?Number(_fee.guarantee_amount):Number(d.budget_total||0);
     const cs=getCampaignStatus(d);
@@ -1469,6 +1691,7 @@ async function renderAnalytics(d){
 
             </div>
 
+            ${cyc.current}
             <div class="graph-card">
 
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
@@ -1487,6 +1710,7 @@ async function renderAnalytics(d){
 
             </div>
 
+            ${cyc.old}
             <div class="graph-card" id="linkClicksCard">
 
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px;">

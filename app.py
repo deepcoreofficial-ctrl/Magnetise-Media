@@ -3002,6 +3002,15 @@ def dashboard_update_name():
     cur.close()
     return jsonify({'success': True})
 
+def _cyc_arg():
+    """Optional ?cycle=N filter for dashboard data endpoints (None = all cycles combined)."""
+    try:
+        v = int(request.args.get('cycle') or 0)
+        return v if v > 0 else None
+    except Exception:
+        return None
+
+
 @app.route('/api/dashboard/top-clips')
 def dashboard_top_clips():
     if 'user_email' not in session:
@@ -3012,11 +3021,13 @@ def dashboard_top_clips():
     if not user or not user['campaign_id']:
         cur.close()
         return jsonify({'success': True, 'clips': []})
+    _cy = _cyc_arg()
     cur.execute("""
         SELECT clipper_name, platform, views, url
         FROM top_clips WHERE campaign_id=%s AND status='approved' AND views>=10000
+        """ + (" AND COALESCE(cycle,1)=%s " if _cy else "") + """
         ORDER BY views DESC
-    """, (user['campaign_id'],))
+    """, (user['campaign_id'],) + ((_cy,) if _cy else ()))
     clips = cur.fetchall()
     cur.close()
     return jsonify({'success': True, 'clips': clips})
@@ -3031,14 +3042,16 @@ def dashboard_leaderboard():
     if not user or not user['campaign_id']:
         cur.close()
         return jsonify({'success': True, 'leaderboard': []})
+    _cy = _cyc_arg()
     cur.execute("""
         SELECT clipper_name,
                GROUP_CONCAT(DISTINCT platform ORDER BY platform SEPARATOR ' / ') AS platform,
                CAST(SUM(views) AS UNSIGNED) AS views
         FROM top_clips WHERE campaign_id=%s AND status='approved'
+        """ + (" AND COALESCE(cycle,1)=%s " if _cy else "") + """
         GROUP BY clipper_name
         ORDER BY views DESC LIMIT 10
-    """, (user['campaign_id'],))
+    """, (user['campaign_id'],) + ((_cy,) if _cy else ()))
     rows = cur.fetchall()
     cur.close()
     return jsonify({'success': True, 'leaderboard': rows})
@@ -3072,11 +3085,13 @@ def dashboard_platform_breakdown():
     if not user or not user['campaign_id']:
         cur.close()
         return jsonify({'success': True, 'breakdown': []})
+    _cy = _cyc_arg()
     cur.execute("""
         SELECT platform, CAST(SUM(views) AS UNSIGNED) as total_views, COUNT(*) as clip_count
         FROM top_clips WHERE campaign_id=%s AND status='approved'
+        """ + (" AND COALESCE(cycle,1)=%s " if _cy else "") + """
         GROUP BY platform ORDER BY total_views DESC
-    """, (user['campaign_id'],))
+    """, (user['campaign_id'],) + ((_cy,) if _cy else ()))
     rows = cur.fetchall()
     cur.close()
     return jsonify({'success': True, 'breakdown': rows})
@@ -3357,8 +3372,33 @@ def dashboard_views_history():
         """, (user['campaign_id'],))
 
     rows = cur.fetchall()
-    cur.close()
     history = [{'views': r['views'], 'date': str(r['recorded_at']), 'ts': int(r['ts'] or 0)} for r in rows]
+    _cy = _cyc_arg()
+    if _cy:
+        # Per-cycle graph: campaign history inside the cycle window, minus views already earned before it.
+        try:
+            cur.execute("SELECT views, recorded_at, UNIX_TIMESTAMP(recorded_at) AS ts FROM views_history "
+                        "WHERE campaign_id=%s ORDER BY recorded_at ASC", (user['campaign_id'],))
+            allp = [{'views': int(r['views'] or 0), 'date': str(r['recorded_at']), 'ts': int(r['ts'] or 0)}
+                    for r in cur.fetchall()]
+            ov = [c for c in cycles_web.overview(cur, user['campaign_id']) if c['cycle'] == _cy]
+            if ov:
+                lo = ov[0].get('started_at') or '0000-00-00'
+                hi = ov[0].get('ended_at') or '9999-12-31'
+                base = 0
+                for pnt in allp:
+                    if pnt['date'][:10] < lo:
+                        base = pnt['views']
+                inside = [pnt for pnt in allp if lo <= pnt['date'][:10] <= hi]
+                for pnt in inside:
+                    pnt['views'] = max(pnt['views'] - base, 0)
+                if days and inside:
+                    cut = inside[-1]['ts'] - int(days) * 86400
+                    inside = [pnt for pnt in inside if pnt['ts'] >= cut]
+                history = inside
+        except Exception as e:
+            print('cycle history failed:', e)
+    cur.close()
     return jsonify({'success': True, 'history': history})
 
 
