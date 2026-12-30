@@ -260,6 +260,46 @@ def register(app, mysql, bot_secret, admin_ok=None):
     global _mysql, _secret
     _mysql, _secret = mysql, bot_secret
 
+    @app.route('/api/bot/cycle-get', methods=['POST'])
+    def bot_cycle_get():
+        """Numbers of one cycle, so /edit-cycle can pre-fill its form."""
+        if request.headers.get('X-Bot-Secret', '') != _secret or not _secret:
+            return jsonify({'success': False, 'message': 'Unauthorized'}), 401
+        d = request.get_json(silent=True) or {}
+        slug = (d.get('campaign_slug') or '').strip()
+        want = int(d.get('cycle') or 0)
+        cur = mysql.connection.cursor()
+        try:
+            cur.execute("SELECT website_campaign_id FROM discord_campaigns WHERE slug=%s AND sync_status='approved'", (slug,))
+            m = cur.fetchone()
+            if not m or not m.get('website_campaign_id'):
+                cur.close()
+                return jsonify({'success': False, 'error': 'campaign is not linked to a website campaign'}), 404
+            cid = m['website_campaign_id']
+            ov = overview(cur, cid)
+            if ov:
+                row = next((c for c in ov if c['cycle'] == want), ov[-1])
+                out = {k: row.get(k) for k in ('cycle', 'budget_total', 'target_views', 'cpm', 'fee_mode',
+                                               'fee_percent', 'amount_paid', 'amount_received')}
+            else:
+                cur.execute("SELECT budget_total, target_views, cpm_rate, fee_mode, fee_percent, amount_paid, "
+                            "amount_received FROM campaigns WHERE campaign_id=%s", (cid,))
+                c = cur.fetchone() or {}
+                out = {'cycle': 1, 'budget_total': c.get('budget_total'), 'target_views': c.get('target_views'),
+                       'cpm': c.get('cpm_rate'), 'fee_mode': c.get('fee_mode'), 'fee_percent': c.get('fee_percent'),
+                       'amount_paid': c.get('amount_paid'), 'amount_received': c.get('amount_received')}
+            cur.close()
+            for k, v in list(out.items()):
+                if hasattr(v, '__float__') and not isinstance(v, (int, float)):
+                    out[k] = float(v)
+            return jsonify({'success': True, 'cycle': out})
+        except Exception as e:
+            try:
+                cur.close()
+            except Exception:
+                pass
+            return jsonify({'success': False, 'error': str(e)[:200]}), 400
+
     @app.route('/api/bot/cycle-edit', methods=['POST'])
     def bot_cycle_edit():
         if request.headers.get('X-Bot-Secret', '') != _secret or not _secret:
