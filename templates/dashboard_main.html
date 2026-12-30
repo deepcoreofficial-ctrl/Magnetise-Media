@@ -964,7 +964,15 @@ async function loadCycleGraph(n,days){
 function setCycleTF(btn,n,days){btn.parentElement.querySelectorAll('.tf-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');loadCycleGraph(n,days);}
 
 function renderMultiCycle(d,cs,elapsed){
-    const cv=d.current_views||0,tv=d.target_views||1;
+    const tv=d.target_views||1;
+    /* Combined views: a finished cycle counts at most its own target; the extra it delivered is shown in brackets. */
+    let cv=0;const overNotes=[];
+    d.cycles.forEach(c=>{
+        const v=Number(c.views||0),t=Number(c.target_views||0);
+        if(c.status!=='ACTIVE'&&t&&v>t){cv+=t;overNotes.push(`Cycle ${c.cycle}: delivered ${v.toLocaleString()} views, more than its target of ${t.toLocaleString()}`);}
+        else cv+=v;
+    });
+    const overHTML=overNotes.length?`<div style="font-size:11px;color:#888;margin-top:6px;line-height:1.5;">(${overNotes.map(esc).join('; ')})</div>`:'';
     const pct=Math.min(Math.round((cv/tv)*100),100);
     const budget=Number(d.budget_total||0);
     const fee=d.fee||{mode:'NO',text:'No details provided by admin.'};
@@ -982,7 +990,7 @@ function renderMultiCycle(d,cs,elapsed){
             <span style="font-size:11px;font-weight:700;letter-spacing:.05em;color:#888;">${cycles.length} CYCLES</span>
         </div>
         <div class="stats-grid">
-            <div class="stat-card"><div class="stat-label">Total Views</div><div class="stat-value">${Number(cv).toLocaleString()}</div></div>
+            <div class="stat-card"><div class="stat-label">Total Views</div><div class="stat-value">${Number(cv).toLocaleString()}</div>${overHTML}</div>
             <div class="stat-card"><div class="stat-label">Total Target</div><div class="stat-value white">${Number(tv).toLocaleString()}</div></div>
             <div class="stat-card"><div class="stat-label">Days Elapsed</div><div class="stat-value amber">${elapsed}</div></div>
             <div class="stat-card"><div class="stat-label">Progress</div><div class="stat-value amber">${pct}%</div></div>
