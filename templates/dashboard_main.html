@@ -883,16 +883,22 @@ function _cycDays(c){
     const a=new Date(c.started_at),b=c.ended_at?new Date(c.ended_at):new Date();
     return Math.max(0,Math.round((b-a)/864e5));
 }
+function _cycMoney(c){
+    /* paid -> received -> fee (% of amount paid) -> real budget (received - fee) */
+    const paid=Number(c.amount_paid||0),recv=Number(c.amount_received||0);
+    const has=(c.amount_paid!=null&&c.amount_received!=null);
+    const fee=(c.fee_mode==='YES')?paid*Number(c.fee_percent||0)/100:0;
+    return {has,paid,recv,fee,real:has?Math.max(0,recv-fee):Number(c.budget_total||0)-Number(c.fee_amount||0)};
+}
 function _cycBreakdownHTML(c){
-    const paid=c.amount_paid,recv=c.amount_received,hasPay=(paid!=null&&recv!=null);
-    const feeTxt=c.fee_mode==='YES'?`Ops fee ${c.fee_percent}% (${_money(c.fee_amount)})`:(c.fee_mode==='TRIAL'?'Trial - no fee':'No management fee');
+    const m=_cycMoney(c);
+    const feeTxt=c.fee_mode==='YES'?`Management Fee (${c.fee_percent}% of amount paid)`:(c.fee_mode==='TRIAL'?'Management Fee (trial)':'Management Fee');
     return `<div class="glass" style="margin-top:14px;">
         <div class="section-title">Cycle ${c.cycle} Breakdown</div>
-        <div class="info-row"><span class="info-key">Budget</span><span class="info-val">${_money(c.budget_total)}</span></div>
-        <div class="info-row"><span class="info-key">Management Fee</span><span class="info-val">${esc(feeTxt)}</span></div>
-        ${hasPay?`<div class="info-row"><span class="info-key">Amount Paid</span><span class="info-val">${_money(paid)}</span></div>
-        <div class="info-row"><span class="info-key">Payment Fees</span><span class="info-val">${_money(Math.max(0,paid-recv))}</span></div>
-        <div class="info-row"><span class="info-key">Amount Received</span><span class="info-val">${_money(recv)}</span></div>`:''}
+        ${m.has?`<div class="info-row"><span class="info-key">Amount Paid</span><span class="info-val">${_money(m.paid)}</span></div>
+        <div class="info-row"><span class="info-key">Amount Received</span><span class="info-val">${_money(m.recv)}</span></div>`:''}
+        <div class="info-row"><span class="info-key">${feeTxt}</span><span class="info-val">${_money(m.fee||c.fee_amount||0)}</span></div>
+        <div class="info-row"><span class="info-key">Real Budget</span><span class="info-val">${_money(m.real)}</span></div>
         <div class="info-row"><span class="info-key">CPM</span><span class="info-val">$${Number(c.cpm).toFixed(2)}</span></div>
         <div class="info-row"><span class="info-key">Clips</span><span class="info-val">${Number(c.clips).toLocaleString()}</span></div>
         <div class="info-row"><span class="info-key">Views Delivered</span><span class="info-val">${Number(c.views).toLocaleString()}</span></div>
@@ -981,7 +987,8 @@ function renderMultiCycle(d,cs,elapsed){
     const olds=cycles.filter(c=>c!==curC).sort((a,b)=>b.cycle-a.cycle);
     const sumPaid=cycles.reduce((a,c)=>a+Number(c.amount_paid||0),0);
     const sumRecv=cycles.reduce((a,c)=>a+Number(c.amount_received||0),0);
-    const sumFee=cycles.reduce((a,c)=>a+Number(c.fee_amount||0),0);
+    const sumFee=cycles.reduce((a,c)=>{const m=_cycMoney(c);return a+(m.fee||Number(c.fee_amount||0));},0);
+    const sumReal=cycles.reduce((a,c)=>a+_cycMoney(c).real,0);
     const sumSpent=cycles.reduce((a,c)=>a+Number(c.spent||0),0);
     const hasPay=cycles.some(c=>c.amount_paid!=null&&c.amount_received!=null);
     const combined=`<div style="margin-top:34px;">
@@ -1025,11 +1032,10 @@ function renderMultiCycle(d,cs,elapsed){
             </div>
             <div class="glass">
                 <div class="section-title">Budget Transparency (All Cycles)</div>
-                <div class="info-row"><span class="info-key">Total Budget</span><span class="info-val">${_money(budget)}</span></div>
                 ${hasPay?`<div class="info-row"><span class="info-key">Amount Paid</span><span class="info-val">${_money(sumPaid)}</span></div>
-                <div class="info-row"><span class="info-key">Payment Fees</span><span class="info-val">${_money(Math.max(0,sumPaid-sumRecv))}</span></div>
                 <div class="info-row"><span class="info-key">Amount Received</span><span class="info-val">${_money(sumRecv)}</span></div>`:''}
-                <div class="info-row"><span class="info-key">Management Fee (total)</span><span class="info-val">${_money(sumFee)}</span></div>
+                <div class="info-row"><span class="info-key">Management Fee (% of amount paid)</span><span class="info-val">${_money(sumFee)}</span></div>
+                <div class="info-row"><span class="info-key">Real Budget</span><span class="info-val">${_money(sumReal)}</span></div>
                 <div class="info-row"><span class="info-key">Budget Used</span><span class="info-val">${_money(sumSpent)}</span></div>
                 <div class="info-row" style="margin-top:12px;"><span class="info-key">Views Delivered</span><span class="info-val">${Number(cv).toLocaleString()}</span></div>
                 <div class="info-row"><span class="info-key">Views Remaining</span><span class="info-val">${Math.max(0,tv-cv).toLocaleString()}</span></div>
