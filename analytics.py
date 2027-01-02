@@ -254,19 +254,34 @@ def register(app, mysql, bot_secret, resync=None):
             if not m or not m.get("website_campaign_id"):
                 cur.close()
                 return jsonify({"success": True, "linked": False})
-            cur.execute("SELECT campaign_id, budget_total, cpm_rate, target_views, fee_mode, fee_percent "
-                        "FROM campaigns WHERE campaign_id=%s", (m["website_campaign_id"],))
+            cur.execute("SELECT campaign_id, budget_total, cpm_rate, target_views, fee_mode, fee_percent, "
+                        "amount_paid, amount_received FROM campaigns WHERE campaign_id=%s", (m["website_campaign_id"],))
             c = cur.fetchone()
             cur.close()
             if not c:
                 return jsonify({"success": True, "linked": False})
             total = float(c.get("budget_total") or 0)
+            cpm_now, target_now = float(c.get("cpm_rate") or 0), int(c.get("target_views") or 0)
+            try:                      # several cycles: the Budget-used channel follows the CURRENT cycle only
+                import cycles_web
+                cur2 = mysql.connection.cursor()
+                cv = cycles_web.current_values(cur2, c["campaign_id"])
+                cur2.close()
+                if cv:
+                    total, target_now = cv["budget_total"], cv["target_views"]
+            except Exception as _e:
+                print("campaign-web-info: current-cycle values failed:", _e)
             work = total
-            if (c.get("fee_mode") or "").upper() == "YES" and c.get("fee_percent") is not None:
+            fee_yes = (c.get("fee_mode") or "").upper() == "YES" and c.get("fee_percent") is not None
+            if c.get("amount_paid") is not None and c.get("amount_received") is not None:
+                # real budget = amount received - management fee (fee % of the amount paid) - current cycle
+                paid, recv = float(c["amount_paid"]), float(c["amount_received"])
+                work = round(max(recv - (paid * float(c["fee_percent"]) / 100.0 if fee_yes else 0.0), 0.0), 2)
+            elif fee_yes:
                 work = round(total * (100.0 - float(c["fee_percent"])) / 100.0, 2)
             return jsonify({"success": True, "linked": True, "campaign_id": c["campaign_id"],
-                            "cpm": float(c.get("cpm_rate") or 0), "budget_total": total, "budget_working": work,
-                            "target_views": int(c.get("target_views") or 0)})
+                            "cpm": cpm_now, "budget_total": total, "budget_working": work,
+                            "target_views": target_now})
         except Exception as e:
             return jsonify({"success": False, "message": str(e)[:160]}), 500
 
